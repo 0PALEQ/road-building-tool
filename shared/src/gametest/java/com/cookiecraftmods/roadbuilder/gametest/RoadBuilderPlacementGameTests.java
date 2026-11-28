@@ -11,6 +11,7 @@ import com.cookiecraftmods.roadbuilder.network.PreparedRoadAddition;
 import com.cookiecraftmods.roadbuilder.network.RoadGraph;
 import com.cookiecraftmods.roadbuilder.network.RoadGraphDelta;
 import com.cookiecraftmods.roadbuilder.network.RoadGraphSnapshot;
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import com.cookiecraftmods.roadbuilder.networking.PlacementResultCode;
 import com.cookiecraftmods.roadbuilder.networking.PlacementResultS2CPacket;
 import com.cookiecraftmods.roadbuilder.networking.PlacementRemovalEndpoint;
@@ -19,6 +20,8 @@ import com.cookiecraftmods.roadbuilder.networking.RemovalIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.RemovalRequestAction;
 import com.cookiecraftmods.roadbuilder.networking.RemovalResultCode;
 import com.cookiecraftmods.roadbuilder.networking.RemovalResultS2CPacket;
+import com.cookiecraftmods.roadbuilder.networking.RoadPathIntentC2SPacket;
+import com.cookiecraftmods.roadbuilder.networking.RoadPathPlacementEndpoint;
 import com.cookiecraftmods.roadbuilder.networking.SegmentRemovalIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.SegmentReplaceIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.SegmentReplacementEndpoint;
@@ -47,12 +50,17 @@ import com.cookiecraftmods.roadbuilder.placement.RemovalMode;
 import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationOwner;
 import com.cookiecraftmods.roadbuilder.placement.RoadGraphMaterializationConsistency;
 import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationPlanner;
+import com.cookiecraftmods.roadbuilder.placement.RoadPathPlanner;
+import com.cookiecraftmods.roadbuilder.placement.RoadPathPlanningService;
+import com.cookiecraftmods.roadbuilder.placement.RoadStructurePlanner;
 import com.cookiecraftmods.roadbuilder.placement.RoadTunnelPlanner;
 import com.cookiecraftmods.roadbuilder.placement.ServerLevelPlacementBlockWorld;
 import com.cookiecraftmods.roadbuilder.placement.StraightRoadIntent;
 import com.cookiecraftmods.roadbuilder.placement.StraightRoadPlanner;
 import com.cookiecraftmods.roadbuilder.placement.StraightRoadPlanningService;
+import com.cookiecraftmods.roadbuilder.placement.StraightRoadSegmentMaterializer;
 import com.cookiecraftmods.roadbuilder.preset.RoadPresetResources;
+import com.cookiecraftmods.roadbuilder.preset.RoadPresetLookup;
 import com.cookiecraftmods.roadbuilder.preset.RoadPresetTemplates;
 import com.cookiecraftmods.roadbuilder.preset.TrafficHandedness;
 import com.mojang.authlib.GameProfile;
@@ -346,6 +354,210 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
                     "the cut must open to the surface and restore terrain when disabled");
             helper.assertTrue(RoadGraphMaterializationConsistency.validate(graph, ledger).isEmpty(),
                     "replacement must keep graph and materialization ownership consistent");
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void automaticConstructionSplitsSustainedTerrainChangesInPlacementAndReplace(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(new BlockPos(7800, 0, 7800)).atY(70);
+        var presetId = MinecraftIds.id("roadbuilder", "automatic_construction_types");
+        var preset = RoadPresetTemplates.blank();
+        var limits = ConstructionLimits.defaults();
+        var committer = new BlockPlanCommitter();
+        var authorizer = ConstructionAuthorizer.creativeOnly();
+        RoadPresetLookup lookup = id -> java.util.Optional.of(preset);
+        var placement = new RoadPathPlacementEndpoint(new RoadPathPlanningService(lookup, new RoadPathPlanner()),
+                authorizer, limits, committer, TrafficHandedness.RHT);
+        var replacement = new SegmentReplacementEndpoint(lookup, authorizer, limits, committer);
+        var player = testPlayer(level, true);
+        for (boolean replace : new boolean[]{false, true}) {
+            BlockPos startBlock = origin.offset(0, 0, replace ? 24 : 0);
+            for (int x = -5; x <= 45; x++) {
+                for (int z = -7; z <= 7; z++) {
+                    int groundY = x >= 20 ? -7 : x >= 8 && x <= 9 ? -10 : -4;
+                    level.setBlock(startBlock.offset(x, groundY, z), Blocks.STONE.defaultBlockState(), UPDATE_FLAGS);
+                    for (int y = groundY + 1; y <= 10; y++) {
+                        level.setBlock(startBlock.offset(x, y, z), Blocks.AIR.defaultBlockState(), UPDATE_FLAGS);
+                    }
+                }
+            }
+            player.setPos(startBlock.getX() + 20, startBlock.getY() + 1, startBlock.getZ());
+            var graph = new RoadGraph(level.dimension());
+            var ledger = new PlacementOwnershipLedger(level.dimension());
+            var start = new RoadPoint(startBlock.getX() + 0.5, startBlock.getY(), startBlock.getZ() + 0.5);
+            var end = new RoadPoint(start.x() + 40, start.y(), start.z());
+            var settings = replace ? RoadStructureSettings.BASIC : RoadStructureSettings.AUTOMATIC;
+            var placed = placement.handle(RoadPathIntentC2SPacket.current(UUID.randomUUID(),
+                    level.dimension().location(), presetId, preset.revision(), graph.revision(),
+                    RoadPathIntentC2SPacket.PathType.STRAIGHT, List.of(start, end)).withStructure(settings),
+                    player, ledger, graph, null);
+            helper.assertTrue(placed.resultCode() == PlacementResultCode.ACCEPTED,
+                    "automatic fixture must build: " + placed.resultCode());
+            if (replace) {
+                helper.assertTrue(graph.snapshot().segments().size() == 1, "manual type must remain one segment");
+                var originalId = graph.snapshot().segments().keySet().iterator().next();
+                var rebuilt = replacement.handle(SegmentReplaceIntentC2SPacket.current(UUID.randomUUID(),
+                        level.dimension().location(), originalId.value(), graph.revision(), presetId,
+                        preset.revision()).withStructure(RoadStructureSettings.AUTOMATIC), player, ledger, graph);
+                helper.assertTrue(rebuilt.resultCode() == PlacementResultCode.ACCEPTED,
+                        "automatic replacement must build: " + rebuilt.resultCode());
+                helper.assertTrue(graph.segment(originalId).isPresent(), "replacement must keep the first segment ID");
+            }
+            var snapshot = graph.snapshot();
+            var segments = snapshot.segments().values().stream().sorted(java.util.Comparator.comparingDouble(
+                    segment -> segment.referenceGeometry().start().x())).toList();
+            helper.assertTrue(segments.size() == 2 && snapshot.nodes().size() == 3 && snapshot.roads().size() == 1,
+                    "one sustained terrain change must create two segments and one additional node");
+            helper.assertTrue(segments.get(0).endNodeId().equals(segments.get(1).startNodeId()),
+                    "the two segments must meet at the new node");
+            helper.assertTrue(segments.get(0).presetSnapshot().structure().type() == RoadStructureSettings.Type.BASIC
+                            && segments.get(1).presetSnapshot().structure().type() == RoadStructureSettings.Type.SOLID_BASE,
+                    "each segment must store its own resolved type");
+            helper.assertTrue(level.getBlockState(startBlock.offset(8, -1, 0)).is(Blocks.DIRT),
+                    "the brief dip must stay part of the embankment");
+            helper.assertTrue(level.getBlockState(startBlock.offset(30, -6, 0)).is(Blocks.GRAY_CONCRETE),
+                    "the sustained elevation must use the solid foundation");
+            helper.assertTrue(snapshot.connectors().size() >= 2
+                            && RoadGraphMaterializationConsistency.validate(graph, ledger).isEmpty(),
+                    "connections and materialization ownership must survive the split");
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void placedSegmentsCanChangeTypeAtASharedNode(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(new BlockPos(7600, 0, 7600)).atY(70);
+        for (int x = -5; x <= 45; x++) {
+            for (int z = -7; z <= 7; z++) {
+                level.setBlock(origin.offset(x, -8, z), Blocks.STONE.defaultBlockState(), UPDATE_FLAGS);
+                for (int y = -7; y <= 10; y++) {
+                    level.setBlock(origin.offset(x, y, z), Blocks.AIR.defaultBlockState(), UPDATE_FLAGS);
+                }
+            }
+        }
+        var player = testPlayer(level, true);
+        player.setPos(origin.getX() + 20, origin.getY() + 1, origin.getZ());
+        var graph = new RoadGraph(level.dimension());
+        var ledger = new PlacementOwnershipLedger(level.dimension());
+        var presetId = MinecraftIds.id("roadbuilder", "typed_placement");
+        var preset = RoadPresetTemplates.blank();
+        var endpoint = new RoadPathPlacementEndpoint(
+                new RoadPathPlanningService(id -> java.util.Optional.of(preset), new RoadPathPlanner()),
+                ConstructionAuthorizer.creativeOnly(), ConstructionLimits.defaults(), new BlockPlanCommitter(),
+                TrafficHandedness.RHT);
+        var start = new RoadPoint(origin.getX() + 0.5, origin.getY(), origin.getZ() + 0.5);
+        var middle = new RoadPoint(start.x() + 20, start.y(), start.z());
+        var end = new RoadPoint(start.x() + 40, start.y(), start.z());
+        var viaduct = new RoadStructureSettings(RoadStructureSettings.Type.VIADUCT, false,
+                RoadStructureSettings.QuaySide.NONE);
+        var solidBase = new RoadStructureSettings(RoadStructureSettings.Type.SOLID_BASE, false,
+                RoadStructureSettings.QuaySide.NONE);
+        var first = endpoint.handle(RoadPathIntentC2SPacket.current(UUID.randomUUID(),
+                level.dimension().location(), presetId, preset.revision(), graph.revision(),
+                RoadPathIntentC2SPacket.PathType.STRAIGHT, List.of(start, middle)).withStructure(viaduct),
+                player, ledger, graph, null);
+        helper.assertTrue(first.resultCode() == PlacementResultCode.ACCEPTED,
+                "viaduct must build: " + first.resultCode());
+        var second = endpoint.handle(RoadPathIntentC2SPacket.current(UUID.randomUUID(),
+                level.dimension().location(), presetId, preset.revision(), graph.revision(),
+                RoadPathIntentC2SPacket.PathType.STRAIGHT, List.of(middle, end)).withStructure(solidBase),
+                player, ledger, graph, null);
+        helper.assertTrue(second.resultCode() == PlacementResultCode.ACCEPTED,
+                "solid base must build: " + second.resultCode());
+        helper.assertTrue(graph.snapshot().roads().size() == 1 && graph.snapshot().nodes().size() == 3,
+                "different segment types can meet at a shared node on the same route");
+        helper.assertTrue(level.getBlockState(origin.offset(10, -1, 0)).is(Blocks.COBBLESTONE),
+                "the first road must retain its deck");
+        helper.assertTrue(level.getBlockState(origin.offset(30, -7, 0)).is(Blocks.GRAY_CONCRETE),
+                "the second road must fill down to the foundation");
+        helper.assertTrue(RoadGraphMaterializationConsistency.validate(graph, ledger).isEmpty(),
+                "typed roads must have consistent materialization ownership");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void replacingAnExistingRoadSmoothsAShortDeckAgainstRestoredTerrain(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(new BlockPos(7400, 0, 7400)).atY(70);
+        for (int x = -6; x <= 26; x++) {
+            for (int z = -8; z <= 8; z++) {
+                int ground = x >= 9 && x <= 11 ? -9 : -4;
+                level.setBlock(origin.offset(x, ground, z), Blocks.STONE.defaultBlockState(), UPDATE_FLAGS);
+                for (int y = ground + 1; y <= 12; y++) {
+                    level.setBlock(origin.offset(x, y, z), Blocks.AIR.defaultBlockState(), UPDATE_FLAGS);
+                }
+            }
+        }
+        var geometry = new StraightGeometry(
+                new RoadPoint(origin.getX() + 0.5, origin.getY(), origin.getZ() + 0.5),
+                new RoadPoint(origin.getX() + 20.5, origin.getY(), origin.getZ() + 0.5));
+        var presetId = MinecraftIds.id("roadbuilder", "replace_short_deck_test");
+        var preset = RoadPresetTemplates.blank();
+        var graph = new RoadGraph(level.dimension());
+        var ledger = new PlacementOwnershipLedger(level.dimension());
+        var addition = graph.prepareStraightRoad(geometry, presetId, preset, TrafficHandedness.RHT);
+        graph.applyAddition(addition);
+        var world = new ServerLevelPlacementBlockWorld(level);
+        var limits = ConstructionLimits.defaults();
+        var segment = addition.segment();
+        var surface = requireType(helper, new StraightRoadSegmentMaterializer().plan(
+                level.dimension(), segment, limits), BlockPlanResult.Success.class,
+                "initial surface must plan").plan();
+        // Without span geometry the planner uses the local terrain rules of existing roads.
+        var legacy = requireType(helper, new RoadStructurePlanner().addStructures(
+                surface, world, limits.maximumAffectedBlocks()), BlockPlanResult.Success.class,
+                "legacy soil and deck must plan").plan();
+        var committer = new BlockPlanCommitter();
+        var owner = RoadMaterializationOwner.segment(segment.id());
+        requireType(helper, committer.commitOwned(owner, legacy, world, ledger),
+                PlacementCommitResult.Success.class, "legacy road must commit");
+        BlockPos support = origin.offset(10, -1, 0);
+        helper.assertTrue(world.blockState(support).is(Blocks.COBBLESTONE), "fixture must have a short deck");
+
+        var player = testPlayer(level, true);
+        player.setPos(origin.getX() + 10, origin.getY() + 1, origin.getZ());
+        var endpoint = new SegmentReplacementEndpoint(
+                id -> java.util.Optional.of(preset), ConstructionAuthorizer.creativeOnly(), limits, committer);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var response = endpoint.handle(SegmentReplaceIntentC2SPacket.current(
+                    UUID.randomUUID(), level.dimension().location(), segment.id().value(),
+                    graph.revision(), presetId, preset.revision()), player, ledger, graph);
+            helper.assertTrue(response.resultCode() == PlacementResultCode.ACCEPTED,
+                    "replacement must succeed: " + response.resultCode());
+            helper.assertTrue(world.blockState(support).is(Blocks.DIRT),
+                    "replacement must continue the embankment through the short dip");
+            helper.assertTrue(graph.segment(segment.id()).orElseThrow().referenceGeometry() == geometry,
+                    "replacement must retain the road geometry");
+            helper.assertTrue(ledger.stack(support).orElseThrow().top().beforeState().isAir(),
+                    "the new structure must preserve the original air for removal");
+            helper.assertTrue(RoadGraphMaterializationConsistency.validate(graph, ledger).isEmpty(),
+                    "replacement must keep graph and materialization ownership consistent");
+        }
+        BlockPos roof = origin.offset(10, RoadTunnelPlanner.FREE_HEIGHT + 1, 0);
+        for (var type : List.of(RoadStructureSettings.Type.VIADUCT, RoadStructureSettings.Type.TUNNEL,
+                RoadStructureSettings.Type.SOLID_BASE, RoadStructureSettings.Type.BASIC)) {
+            var settings = new RoadStructureSettings(type, false, RoadStructureSettings.QuaySide.NONE);
+            var response = endpoint.handle(SegmentReplaceIntentC2SPacket.current(
+                    UUID.randomUUID(), level.dimension().location(), segment.id().value(),
+                    graph.revision(), presetId, preset.revision()).withStructure(settings), player, ledger, graph);
+            helper.assertTrue(response.resultCode() == PlacementResultCode.ACCEPTED,
+                    "replacement must accept explicit type " + type + ": " + response.resultCode());
+            var expected = switch (type) {
+                case VIADUCT -> Blocks.COBBLESTONE;
+                case SOLID_BASE -> Blocks.GRAY_CONCRETE;
+                case BASIC, TUNNEL -> Blocks.DIRT;
+                case LEGACY, AUTOMATIC -> throw new AssertionError("expected a resolved type");
+            };
+            helper.assertTrue(world.blockState(support).is(expected), "expected support for " + type);
+            helper.assertTrue(world.blockState(roof).is(type == RoadStructureSettings.Type.TUNNEL
+                    ? Blocks.POLISHED_ANDESITE : Blocks.AIR), "expected roof state for " + type);
+            helper.assertTrue(graph.segment(segment.id()).orElseThrow().presetSnapshot().structure().equals(settings),
+                    "the rebuilt segment must store the selected type");
+            helper.assertTrue(RoadGraphMaterializationConsistency.validate(graph, ledger).isEmpty(),
+                    "typed replacement must keep ownership consistent");
         }
         helper.succeed();
     }

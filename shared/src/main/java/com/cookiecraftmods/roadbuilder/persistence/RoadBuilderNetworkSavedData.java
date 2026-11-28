@@ -1,5 +1,6 @@
 package com.cookiecraftmods.roadbuilder.persistence;
 
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.geometry.CubicBezierGeometry;
 import com.cookiecraftmods.roadbuilder.geometry.FreehandGeometry;
@@ -579,7 +580,11 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
         tag.putString(SOURCE_ID_KEY, segment.presetId().toString());
         tag.putInt(SOURCE_REVISION_KEY, segment.presetRevision());
         tag.putInt(SURFACE_WIDTH_KEY, snapshot.surfaceBlockWidth());
-        if (snapshot.sunkenRoad()) tag.putBoolean("sunken_road", true);
+        if (snapshot.structure().type() != RoadStructureSettings.Type.LEGACY) {
+            tag.putInt("structure_settings", snapshot.structure().serializedId());
+        } else if (snapshot.sunkenRoad()) {
+            tag.putBoolean("sunken_road", true);
+        }
         tag.putString(SURFACE_BLOCK_KEY, snapshot.surfaceBlock().toString());
 
         ListTag surfaceBands = new ListTag();
@@ -995,6 +1000,19 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
                 throw malformed(path + ".sunken_road must be a boolean");
             }
         }
+        RoadStructureSettings structure = RoadStructureSettings.legacy(tag.getBoolean("sunken_road"));
+        if (tag.contains("structure_settings")) {
+            presetKeys.add("structure_settings");
+            if (tag.contains("sunken_road")) {
+                throw malformed(path + " has conflicting road structure fields");
+            }
+            structure = RoadStructureSettings.fromSerializedId(
+                    readInt(tag.get("structure_settings"), path + ".structure_settings"));
+            if (structure.type() == RoadStructureSettings.Type.LEGACY
+                    || structure.type() == RoadStructureSettings.Type.AUTOMATIC) {
+                throw malformed(path + ".structure_settings must contain an explicit road type");
+            }
+        }
         requireExactKeys(tag, presetKeys, path);
         ResourceLocation sourceId = readResourceId(tag.get(SOURCE_ID_KEY), path + ".source_id");
         int sourceRevision = readInt(tag.get(SOURCE_REVISION_KEY), path + ".source_revision");
@@ -1115,7 +1133,7 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
                         surfaceBands,
                         classification,
                         intersectionStyle,
-                        tag.getBoolean("sunken_road")
+                        structure
                 )
         );
     }

@@ -1,5 +1,6 @@
 package com.cookiecraftmods.roadbuilder.client.ui;
 
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
 
 import com.cookiecraftmods.roadbuilder.client.tool.RemovalUiPhase;
@@ -234,10 +235,18 @@ public final class RoadBuilderToolbarRenderer {
                 PARALLEL_ICON,
                 highContrast
         );
-        contextButton(graphics, client, layout.sunkenRoadButton(),
-                Component.literal(tool.sunkenRoad() ? "[x] " : "[ ] ").append(
-                        Component.translatable("toolbar.roadbuilder.sunken_road")),
-                tool.sunkenRoad(), true, cursor, highContrast);
+        boolean basic = tool.allowsTerrainOptions();
+        contextButton(graphics, client, layout.structureTypeButton(), structureLabel(tool), false, true,
+                cursor, highContrast);
+        UiRectangle sunkenButton = layout.sunkenRoadButton();
+        Component sunkenLabel = Component.translatable("toolbar.roadbuilder.sunken_road");
+        if (client.font.width(sunkenLabel.getString()) > sunkenButton.width() - 6) {
+            sunkenLabel = Component.translatable("toolbar.roadbuilder.sunken_short");
+        }
+        contextButton(graphics, client, sunkenButton, sunkenLabel,
+                basic && tool.sunkenRoad(), basic, cursor, highContrast);
+        contextButton(graphics, client, layout.quaySideButton(), quayLabel(tool),
+                basic && tool.quaySide() != RoadStructureSettings.QuaySide.NONE, basic, cursor, highContrast);
         renderPresetShelf(
                 graphics,
                 client,
@@ -1334,6 +1343,18 @@ public final class RoadBuilderToolbarRenderer {
                     "tooltip.roadbuilder.replace"
             );
         } else if (tool.selectedGroup() == RoadBuilderToolGroup.ROADS
+                && layout.structureTypeButton().contains(cursor.x(), cursor.y())) {
+            tooltip = switch (tool.structureType()) {
+                case AUTOMATIC -> Component.translatable("tooltip.roadbuilder.structure.automatic");
+                case LEGACY -> Component.translatable("tooltip.roadbuilder.structure.legacy");
+                case SOLID_BASE -> Component.translatable("tooltip.roadbuilder.structure.solid_base");
+                default -> Component.translatable("tooltip.roadbuilder.structure_type", structureLabel(tool));
+            };
+        } else if (tool.selectedGroup() == RoadBuilderToolGroup.ROADS
+                && layout.quaySideButton().contains(cursor.x(), cursor.y())) {
+            tooltip = Component.translatable("tooltip.roadbuilder.quay."
+                    + tool.quaySide().name().toLowerCase(java.util.Locale.ROOT));
+        } else if (tool.selectedGroup() == RoadBuilderToolGroup.ROADS
                 && layout.sunkenRoadButton().contains(cursor.x(), cursor.y())) {
             tooltip = Component.translatable("tooltip.roadbuilder.sunken_road");
         } else if (tool.selectedGroup() == RoadBuilderToolGroup.ROADS
@@ -1364,6 +1385,16 @@ public final class RoadBuilderToolbarRenderer {
                     (int) cursor.y()
             );
         }
+    }
+
+    private static Component structureLabel(StraightRoadToolController tool) {
+        return Component.translatable("toolbar.roadbuilder.structure."
+                + tool.structureType().name().toLowerCase(java.util.Locale.ROOT));
+    }
+
+    private static Component quayLabel(StraightRoadToolController tool) {
+        return Component.translatable("toolbar.roadbuilder.quay."
+                + tool.quaySide().name().toLowerCase(java.util.Locale.ROOT));
     }
 
     private static CursorPosition cursor(Minecraft client) {

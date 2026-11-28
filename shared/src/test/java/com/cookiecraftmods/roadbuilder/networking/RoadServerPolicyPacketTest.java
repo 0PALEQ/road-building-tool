@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class RoadServerPolicyPacketTest {
     private static final UUID REQUEST_ID = new UUID(0, 1);
     private static final RoadBuilderServerPolicy PROPOSED = new RoadBuilderServerPolicy(
-            RoadBuilderServerPolicy.CURRENT_SCHEMA_VERSION, new ConstructionLimits(768.25, 90_000, 128, 180_000, 0.75),
+            RoadBuilderServerPolicy.CURRENT_SCHEMA_VERSION, new ConstructionLimits(768.25, 90_000, 128, 180_000, 0.75, 27),
             1024, 3, TrafficHandedness.LHT, false);
 
     @Test

@@ -11,7 +11,7 @@ public record RoadServerPolicyResultS2CPacket(
         int protocolVersion, UUID requestId, Code code, RoadBuilderServerPolicy policy
 ) implements RoadPacket {
     public static final RoadPacketType<RoadServerPolicyResultS2CPacket> TYPE = RoadPacketType.create(
-            MinecraftIds.id("roadbuilder", "server_policy_result_v1"), RoadServerPolicyResultS2CPacket::new);
+            MinecraftIds.id("roadbuilder", "server_policy_result_v2"), RoadServerPolicyResultS2CPacket::new);
 
     public RoadServerPolicyResultS2CPacket {
         PacketValidation.requireProtocolVersion(protocolVersion);

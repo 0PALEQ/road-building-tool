@@ -4,6 +4,20 @@ import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
 
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.geometry.StraightGeometry;
+import com.cookiecraftmods.roadbuilder.network.RoadGraphSnapshot;
+import com.cookiecraftmods.roadbuilder.network.RoadId;
+import com.cookiecraftmods.roadbuilder.network.RoadLaneId;
+import com.cookiecraftmods.roadbuilder.network.RoadNodeId;
+import com.cookiecraftmods.roadbuilder.network.RoadPresetSnapshot;
+import com.cookiecraftmods.roadbuilder.network.RoadSegment;
+import com.cookiecraftmods.roadbuilder.network.RoadSegmentId;
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
+import com.cookiecraftmods.roadbuilder.preset.LaneComponent;
+import com.cookiecraftmods.roadbuilder.preset.LaneTravelDirection;
+import com.cookiecraftmods.roadbuilder.preset.LaneType;
+import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceBand;
+import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
+import com.cookiecraftmods.roadbuilder.preset.TrafficHandedness;
 import com.cookiecraftmods.roadbuilder.test.MinecraftBootstrap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
@@ -21,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -29,6 +44,145 @@ class RoadStructurePlannerTest {
     @BeforeAll
     static void bootstrapMinecraft() {
         MinecraftBootstrap.bootstrap();
+    }
+
+    @Test
+    void automaticPlanKeepsAnExistingNodeAtANearbyTypeChange() {
+        MapWorld world = new MapWorld(66);
+        for (int x = 21; x < 42; x++) {
+            for (int z = 0; z < 3; z++) {
+                for (int y = 64; y <= 66; y++) {
+                    world.states.put(new BlockPos(x, y, z), Blocks.AIR.defaultBlockState());
+                }
+            }
+        }
+        for (int x = 8; x <= 9; x++) {
+            for (int z = 0; z < 3; z++) {
+                for (int y = 61; y <= 66; y++) {
+                    world.states.put(new BlockPos(x, y, z), Blocks.AIR.defaultBlockState());
+                }
+            }
+        }
+        var start = new RoadPoint(0.5, 70, 1.5);
+        var boundary = new RoadPoint(19.5, 70, 1.5);
+        var end = new RoadPoint(40.5, 70, 1.5);
+        var plans = new RoadConstructionTypePlanner().planConnected(List.of(
+                new StraightGeometry(start, boundary), new StraightGeometry(boundary, end)),
+                3, RoadStructureSettings.AUTOMATIC, world, position -> false);
+        assertTrue(plans.get(0).cuts().isEmpty() && plans.get(1).cuts().isEmpty());
+        assertTrue(plans.get(0).types().equals(List.of(RoadStructureSettings.Type.BASIC)));
+        assertTrue(plans.get(1).types().equals(List.of(RoadStructureSettings.Type.SOLID_BASE)));
+    }
+
+    @Test
+    void automaticPlanRecognizesASustainedTunnelAndKeepsTheApproachesOpen() {
+        MapWorld world = new MapWorld(63);
+        int roadY = 64;
+        for (int x = 21; x <= 37; x++) {
+            for (int z = 0; z < 3; z++) {
+                for (int y = roadY; y <= roadY + RoadTunnelPlanner.FREE_HEIGHT; y++) {
+                    world.states.put(new BlockPos(x, y, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+        }
+        var geometry = new StraightGeometry(new RoadPoint(0.5, roadY, 1.5), new RoadPoint(60.5, roadY, 1.5));
+        var planner = new RoadConstructionTypePlanner();
+        var automatic = planner.plan(geometry, 3, RoadStructureSettings.AUTOMATIC, world, position -> false);
+        assertTrue(automatic.types().equals(List.of(RoadStructureSettings.Type.BASIC,
+                RoadStructureSettings.Type.TUNNEL, RoadStructureSettings.Type.BASIC)));
+        assertTrue(automatic.cuts().size() == 2);
+        var higherMinimum = new RoadConstructionTypePlanner(20)
+                .plan(geometry, 3, RoadStructureSettings.AUTOMATIC, world, position -> false);
+        assertTrue(higherMinimum.cuts().isEmpty());
+        var open = planner.plan(geometry, 3, RoadStructureSettings.AUTOMATIC.withSunkenRoad(true),
+                world, position -> false);
+        assertTrue(open.cuts().isEmpty() && open.types().equals(List.of(RoadStructureSettings.Type.BASIC)));
+
+        world.states.keySet().removeIf(position -> position.getX() > 32);
+        assertTrue(planner.plan(geometry, 3, RoadStructureSettings.AUTOMATIC, world, position -> false)
+                .cuts().isEmpty());
+        assertTrue(new RoadConstructionTypePlanner(10)
+                .plan(geometry, 3, RoadStructureSettings.AUTOMATIC, world, position -> false)
+                .types().equals(automatic.types()));
+    }
+
+    @Test
+    void explicitViaductSolidBaseAndBasicQuayUseDistinctStructuresOnTheSameTerrain() {
+        int roadY = 12;
+        var geometry = new StraightGeometry(new RoadPoint(0.5, roadY, 1.5),
+                new RoadPoint(20.5, roadY, 1.5));
+        var bands = List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3,
+                MinecraftIds.id("minecraft", "bricks")));
+        var surface = surface(roadY, 3, 21);
+        var world = new MapWorld(5);
+        var planner = new RoadStructurePlanner();
+        var viaduct = new RoadStructureSettings(RoadStructureSettings.Type.VIADUCT, false,
+                RoadStructureSettings.QuaySide.NONE);
+        var solidBase = new RoadStructureSettings(RoadStructureSettings.Type.SOLID_BASE, false,
+                RoadStructureSettings.QuaySide.NONE);
+        var quay = new RoadStructureSettings(RoadStructureSettings.Type.BASIC, false,
+                RoadStructureSettings.QuaySide.LEFT);
+
+        var deckPlan = success(planner.addStructures(surface, world,
+                List.of(new RoadStructurePlanner.StructureSpan(geometry, 3, bands, viaduct, null)),
+                pos -> false, 20_000));
+        assertBlock(deckPlan, new BlockPos(10, roadY - 1, 1), Blocks.COBBLESTONE);
+        assertBlock(deckPlan, new BlockPos(10, roadY - 2, 1), Blocks.SMOOTH_STONE);
+        assertTrue(deckPlan.blocks().stream().anyMatch(block -> block.targetState().is(Blocks.STONE_BRICKS)));
+        assertBlock(deckPlan, new BlockPos(10, roadY + 1, -1), Blocks.IRON_BARS);
+
+        var solidPlan = success(planner.addStructures(surface, world,
+                List.of(new RoadStructurePlanner.StructureSpan(geometry, 3, bands, solidBase, null)),
+                pos -> false, 20_000));
+        for (int z = 0; z < 3; z++) {
+            assertBlock(solidPlan, new BlockPos(10, 6, z), Blocks.BRICKS);
+        }
+        assertBlock(solidPlan, new BlockPos(10, roadY + 1, -1), Blocks.IRON_BARS);
+
+        var quayPlan = success(planner.addStructures(surface, world,
+                List.of(new RoadStructurePlanner.StructureSpan(geometry, 3, bands, quay, null)),
+                pos -> false, 20_000));
+        assertBlock(quayPlan, new BlockPos(10, 6, 0), Blocks.POLISHED_ANDESITE);
+        assertBlock(quayPlan, new BlockPos(10, 6, 2), Blocks.DIRT);
+        assertBlock(quayPlan, new BlockPos(10, roadY + 1, -1), Blocks.IRON_BARS);
+        assertFalse(quayPlan.positions().contains(new BlockPos(10, roadY + 1, 3)));
+
+        for (int x = 0; x < 21; x++) {
+            for (int z = 0; z < 3; z++) {
+                world.states.put(new BlockPos(x, roadY - 1, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        var atGradeQuay = success(planner.addStructures(surface, world,
+                List.of(new RoadStructurePlanner.StructureSpan(geometry, 3, bands, quay, null)),
+                pos -> false, 20_000));
+        assertBlock(atGradeQuay, new BlockPos(10, 6, -1), Blocks.POLISHED_ANDESITE);
+        assertFalse(atGradeQuay.positions().contains(new BlockPos(10, 6, 3)));
+    }
+
+    @Test
+    void forcedBasicCutUsesASlopeWhereAutomaticBasicBuildsARetainingWall() {
+        int roadY = 64;
+        var geometry = new StraightGeometry(new RoadPoint(0.5, roadY, 1.5),
+                new RoadPoint(20.5, roadY, 1.5));
+        var world = new MapWorld(roadY - 1);
+        for (int x = -1; x <= 21; x++) {
+            for (int z = -4; z <= 6; z++) {
+                for (int y = roadY; y <= roadY + 6; y++) {
+                    world.states.put(new BlockPos(x, y, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+        }
+        var planner = new RoadStructurePlanner();
+        var surface = surface(roadY, 3, 21);
+        var automatic = success(planner.addStructures(surface, world, List.of(
+                new RoadStructurePlanner.StructureSpan(geometry, 3, List.of(), RoadStructureSettings.BASIC, null)),
+                pos -> false, 20_000));
+        var forced = success(planner.addStructures(surface, world, List.of(
+                new RoadStructurePlanner.StructureSpan(geometry, 3, List.of(),
+                        RoadStructureSettings.BASIC.withSunkenRoad(true), null)), pos -> false, 20_000));
+        BlockPos side = new BlockPos(10, roadY + 4, -1);
+        assertBlock(automatic, side, Blocks.POLISHED_ANDESITE);
+        assertBlock(forced, side, Blocks.AIR);
     }
 
     @Test
@@ -882,6 +1036,145 @@ class RoadStructurePlannerTest {
     }
 
     @Test
+    void basicAndSolidBaseRoadsBridgeAProtectedCrossingAndAnUnsupportedColumn() {
+        int roadY = 73;
+        var crossing = new BlockPos(3, 64, 1);
+        var unsupported = new BlockPos(5, roadY, 1);
+        MapWorld world = new MapWorld(Integer.MIN_VALUE);
+        for (int x = 0; x < 8; x++) {
+            for (int z = 0; z < 3; z++) {
+                world.states.put(new BlockPos(x, roadY - 3, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        world.states.remove(new BlockPos(crossing.getX(), roadY - 3, crossing.getZ()));
+        world.states.remove(unsupported.below(3));
+        world.states.put(crossing, Blocks.GRAY_CONCRETE.defaultBlockState());
+        var geometry = new StraightGeometry(new RoadPoint(0.5, roadY, 1.5), new RoadPoint(7.5, roadY, 1.5));
+        var planner = new RoadStructurePlanner();
+
+        for (var settings : List.of(RoadStructureSettings.BASIC,
+                new RoadStructureSettings(RoadStructureSettings.Type.SOLID_BASE, false,
+                        RoadStructureSettings.QuaySide.NONE))) {
+            var span = new RoadStructurePlanner.StructureSpan(geometry, 3, List.of(), settings, null);
+            var built = success(planner.addStructures(surface(roadY, 3, 8), world, List.of(span),
+                    crossing::equals, 10_000));
+            assertBlock(built, new BlockPos(crossing.getX(), roadY - 1, crossing.getZ()), Blocks.COBBLESTONE);
+            assertBlock(built, unsupported.below(), Blocks.COBBLESTONE);
+            assertTrue(built.blocks().stream().noneMatch(block -> block.position().getX() == crossing.getX()
+                    && block.position().getZ() == crossing.getZ()
+                    && block.position().getY() <= crossing.getY() + RoadOverpassPlanner.MINIMUM_FREE_HEIGHT));
+            assertBlock(built, new BlockPos(0, roadY - 1, 1),
+                    settings.type() == RoadStructureSettings.Type.BASIC ? Blocks.DIRT : Blocks.GRAY_CONCRETE);
+        }
+    }
+
+    @Test
+    void basicRoadDoesNotObstructAnExistingRoadWhenTheNewSurfaceIsTooLow() {
+        int roadY = 69;
+        var crossing = new BlockPos(2, 64, 1);
+        MapWorld world = new MapWorld(63);
+        world.states.put(crossing, Blocks.GRAY_CONCRETE.defaultBlockState());
+        var geometry = new StraightGeometry(new RoadPoint(0.5, roadY, 1.5), new RoadPoint(4.5, roadY, 1.5));
+        var span = new RoadStructurePlanner.StructureSpan(geometry, 3, List.of(), RoadStructureSettings.BASIC, null);
+
+        assertEquals(new BlockPlanResult.Failure(BlockPlanFailureCode.EXCAVATION_OBSTRUCTED),
+                new RoadStructurePlanner().addStructures(surface(roadY, 3, 5), world, List.of(span),
+                        crossing::equals, 10_000));
+    }
+
+    @Test
+    void extendingAnOwnedSurfaceDistinguishesItsDeepSupportFromALowerRoad() {
+        var surface = new BlockPos(582, 70, -172);
+        var support = surface.below(3);
+        var pavement = Blocks.SMOOTH_QUARTZ.defaultBlockState();
+        var retainingWall = Blocks.POLISHED_ANDESITE.defaultBlockState();
+        var air = Blocks.AIR.defaultBlockState();
+        var world = new MapWorld(66);
+        world.states.put(surface, pavement);
+        world.states.put(support, retainingWall);
+        var geometry = new StraightGeometry(new RoadPoint(582.5, 70, -171.5),
+                new RoadPoint(588.5, 70, -171.5));
+        var span = new RoadStructurePlanner.StructureSpan(geometry, 1, List.of(),
+                RoadStructureSettings.BASIC, null);
+        var plan = BlockPlacementPlan.create(Level.OVERWORLD, List.of(new PlannedBlock(surface, pavement)));
+        var upperId = PlacementOperationId.create();
+        var lowerId = PlacementOperationId.create();
+        var upperOwner = RoadMaterializationOwner.segment(RoadSegmentId.create());
+        var lowerOwner = RoadMaterializationOwner.segment(RoadSegmentId.create());
+        var upperLayer = PositionChangeStack.of(new BlockChangeLayer(upperId, air, pavement));
+        var planner = new RoadStructurePlanner();
+
+        var connected = PlacementOwnershipLedger.restore(Level.OVERWORLD, Map.of(
+                surface, upperLayer,
+                support, PositionChangeStack.of(new BlockChangeLayer(upperId, air, retainingWall))),
+                Map.of(upperId, upperOwner), () -> {});
+        var sameSegment = new MaterializationRebuildWorld(world, connected, List.of());
+        var built = success(planner.addStructures(plan, sameSegment, List.of(span),
+                sameSegment::isMaterializedRoadPosition, 1_000));
+        assertBlock(built, surface, Blocks.SMOOTH_QUARTZ);
+        assertFalse(built.positions().contains(support));
+
+        var separated = PlacementOwnershipLedger.restore(Level.OVERWORLD, Map.of(
+                surface, upperLayer,
+                support, PositionChangeStack.of(new BlockChangeLayer(lowerId, air, retainingWall))),
+                Map.of(upperId, upperOwner, lowerId, lowerOwner), () -> {});
+        var differentSegments = new MaterializationRebuildWorld(world, separated, List.of());
+        assertEquals(new BlockPlanResult.Failure(BlockPlanFailureCode.EXCAVATION_OBSTRUCTED),
+                planner.addStructures(plan, differentSegments, List.of(span),
+                        differentSegments::isMaterializedRoadPosition, 1_000));
+    }
+
+    @Test
+    void ownedEmbankmentDoesNotBlockAConnectionButGrassPavementDoes() {
+        var floor = new BlockPos(806, 66, 485);
+        var embankment = floor.below(2);
+        var grass = Blocks.GRASS_BLOCK.defaultBlockState();
+        var dirt = Blocks.DIRT.defaultBlockState();
+        var world = new MapWorld(63);
+        var start = RoadNodeId.create();
+        var end = RoadNodeId.create();
+        var segmentId = RoadSegmentId.create();
+        var operation = PlacementOperationId.create();
+        var oldGeometry = new StraightGeometry(new RoadPoint(799.5, 64, 485.5), new RoadPoint(813.5, 64, 485.5));
+        var newGeometry = new StraightGeometry(new RoadPoint(806.5, 66, 481.5), new RoadPoint(806.5, 66, 489.5));
+        var span = new RoadStructurePlanner.StructureSpan(newGeometry, 1, List.of(), RoadStructureSettings.BASIC, null);
+        var surface = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(floor, Blocks.GRAY_CONCRETE.defaultBlockState())));
+
+        for (String pavement : List.of("gray_concrete", "grass_block", "dirt")) {
+            var material = MinecraftIds.id("minecraft", pavement);
+            var existing = RoadSegment.straight(segmentId, RoadId.create(), start, end, oldGeometry,
+                    MinecraftIds.id("roadbuilder", "test_road"), 1, new RoadPresetSnapshot(3, material,
+                            List.of(new LaneComponent(LaneType.VEHICLE, 3, 0, LaneTravelDirection.FORWARD))),
+                    TrafficHandedness.RHT, List.of(RoadLaneId.create()));
+            var snapshot = new RoadGraphSnapshot(Level.OVERWORLD, 1, Map.of(), Map.of(),
+                    Map.of(segmentId, existing), Map.of(), Map.of());
+            for (var owner : List.of(RoadMaterializationOwner.segment(segmentId), RoadMaterializationOwner.node(start))) {
+                for (BlockState soil : List.of(grass, dirt)) {
+                    world.states.put(embankment, soil);
+                    var ledger = PlacementOwnershipLedger.restore(Level.OVERWORLD, Map.of(embankment,
+                            PositionChangeStack.of(new BlockChangeLayer(operation, Blocks.AIR.defaultBlockState(), soil))),
+                            Map.of(operation, owner), () -> {});
+                    var view = new MaterializationRebuildWorld(world, ledger, List.of(), snapshot);
+                    var nested = new MaterializationRebuildWorld(view, ledger, List.of());
+                    assertTrue(ledger.stack(embankment).isPresent());
+                    boolean isPavement = soil.equals(grass) ? pavement.equals("grass_block") : pavement.equals("dirt");
+                    assertEquals(isPavement, nested.isMaterializedRoadPosition(embankment));
+                    if (pavement.equals("gray_concrete")) {
+                        var result = success(new RoadStructurePlanner().addStructures(surface, nested, List.of(span),
+                                nested::isMaterializedRoadPosition, 1_000));
+                        assertBlock(result, floor, Blocks.GRAY_CONCRETE);
+                    } else if (soil.equals(grass) && isPavement) {
+                        assertEquals(new BlockPlanResult.Failure(BlockPlanFailureCode.EXCAVATION_OBSTRUCTED),
+                                new RoadStructurePlanner().addStructures(surface, nested, List.of(span),
+                                        nested::isMaterializedRoadPosition, 1_000));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     void retainingWallsAreLimitedToLongitudinalRoadSides() {
         MapWorld world = new MapWorld(59);
         BlockPos sideCut = new BlockPos(2, 66, -1);
@@ -1018,6 +1311,79 @@ class RoadStructurePlannerTest {
         assertBlock(built, new BlockPos(35, 82, 0), Blocks.POLISHED_ANDESITE);
         assertBlock(built, new BlockPos(40, 83, 1), Blocks.COBBLESTONE);
         assertFalse(built.positions().contains(new BlockPos(40, 80, 1)));
+    }
+
+    @Test
+    void dryTerrainDipsKeepTheSurroundingSupportButWaterAndLongDipsKeepTheirDecks() {
+        MapWorld world = new MapWorld(0);
+        int roadY = 12;
+        for (int x = 0; x < 35; x++) {
+            for (int z = 0; z < 3; z++) {
+                int groundY = (x >= 7 && x <= 9) || (x >= 19 && x <= 26) ? 3 : 8;
+                world.states.put(new BlockPos(x, groundY, z), Blocks.STONE.defaultBlockState());
+                if (x == 14) {
+                    world.states.put(new BlockPos(x, 9, z), Blocks.WATER.defaultBlockState());
+                }
+            }
+        }
+        var geometry = new StraightGeometry(new RoadPoint(0.5, roadY, 1.5),
+                new RoadPoint(34.5, roadY, 1.5));
+        var built = success(new RoadStructurePlanner().addStructures(surface(roadY, 3, 35),
+                world, geometry, 3, position -> false, 20_000));
+
+        for (int x = 7; x <= 9; x++) {
+            assertBlock(built, new BlockPos(x, roadY - 1, 1), Blocks.DIRT);
+            assertFalse(built.positions().contains(new BlockPos(x, roadY + 1, -1)));
+        }
+        assertBlock(built, new BlockPos(14, roadY - 1, 1), Blocks.COBBLESTONE);
+        assertBlock(built, new BlockPos(22, roadY - 1, 1), Blocks.COBBLESTONE);
+    }
+
+    @Test
+    void aGraphSplitDoesNotRestartTheSupportProfileOfTheSameRoad() {
+        MapWorld world = new MapWorld(0);
+        int roadY = 12;
+        for (int x = 0; x < 21; x++) {
+            for (int z = 0; z < 3; z++) {
+                int groundY = x >= 9 && x <= 11 ? 3 : 8;
+                world.states.put(new BlockPos(x, groundY, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        var roadId = com.cookiecraftmods.roadbuilder.network.RoadId.create();
+        var start = new RoadPoint(0.5, roadY, 1.5);
+        var split = new RoadPoint(10.5, roadY, 1.5);
+        var end = new RoadPoint(20.5, roadY, 1.5);
+        var first = new RoadStructurePlanner.StructureSpan(
+                new StraightGeometry(start, split), 3, List.of(), false, roadId);
+        var reversed = new RoadStructurePlanner.StructureSpan(
+                new StraightGeometry(end, split), 3, List.of(), false, roadId);
+        var built = success(new RoadStructurePlanner().addStructures(surface(roadY, 3, 21),
+                world, List.of(first, reversed), position -> false, 20_000));
+
+        for (int x = 9; x <= 11; x++) {
+            assertBlock(built, new BlockPos(x, roadY - 1, 1), Blocks.DIRT);
+        }
+    }
+
+    @Test
+    void shortCutWallOnOneSideIsSmoothedWithoutAffectingTheOtherSide() {
+        MapWorld world = new MapWorld(63);
+        int roadY = 64;
+        for (int x = 0; x < 20; x++) {
+            for (int y = roadY; y <= roadY + 2; y++) {
+                world.states.put(new BlockPos(x, y, 1), Blocks.STONE.defaultBlockState());
+                if (x >= 8 && x <= 10) {
+                    world.states.put(new BlockPos(x, y, -1), Blocks.STONE.defaultBlockState());
+                }
+            }
+        }
+        var geometry = new StraightGeometry(new RoadPoint(0.5, roadY, 0.5),
+                new RoadPoint(19.5, roadY, 0.5));
+        var built = success(new RoadStructurePlanner().addStructures(surface(roadY, 1, 20),
+                world, geometry, 1, position -> false, 20_000));
+
+        assertFalse(built.positions().contains(new BlockPos(9, roadY, -1)));
+        assertBlock(built, new BlockPos(9, roadY, 1), Blocks.POLISHED_ANDESITE);
     }
 
     @Test

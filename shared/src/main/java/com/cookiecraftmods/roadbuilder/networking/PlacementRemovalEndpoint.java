@@ -727,6 +727,8 @@ public final class PlacementRemovalEndpoint {
         RoadSegment removed = graph.segment(graphRemoval.segmentId())
                 .orElseThrow();
         var snapshot = graph.snapshot();
+        var planningWorld = new com.cookiecraftmods.roadbuilder.placement.MaterializationRebuildWorld(
+                world, ledger, List.of(), snapshot);
         RoadGraph remainingGraph = RoadGraph.restore(
                 snapshot.dimension(), snapshot.revision(), snapshot.roads().values(),
                 snapshot.nodes().values(), snapshot.segments().values(),
@@ -796,21 +798,16 @@ public final class PlacementRemovalEndpoint {
             BlockPlacementPlan combined = surfacePlan.plan();
             List<RoadStructurePlanner.StructureSpan> structureSpans = remaining
                     .stream()
-                    .map(segment -> new RoadStructurePlanner.StructureSpan(
-                            segment.referenceGeometry(),
-                            segment.presetSnapshot().surfaceBlockWidth(),
-                            segment.presetSnapshot().surfaceBands(),
-                            segment.presetSnapshot().sunkenRoad()
-                    ))
+                    .map(RoadStructurePlanner.StructureSpan::forSegment)
                     .toList();
             combined = new RoadStructurePlanner().prepareStructureSurface(
-                    combined, structureSpans, world, ledger::isMaterializedRoadPosition);
+                    combined, structureSpans, planningWorld, planningWorld::isMaterializedRoadPosition);
             BlockPlanResult structures = new RoadStructurePlanner()
                     .addStructures(
                             combined,
-                            world,
+                            planningWorld,
                             structureSpans,
-                            ledger::isMaterializedRoadPosition,
+                            planningWorld::isMaterializedRoadPosition,
                             limits.maximumAffectedBlocks()
                     );
             if (!(structures instanceof BlockPlanResult.Success structured)) {
@@ -824,10 +821,9 @@ public final class PlacementRemovalEndpoint {
             BlockPlanResult clearance = new RoadClearancePlanner()
                     .addClearance(
                              combined,
-                             world,
-                             position -> ledger.isMaterializedRoadPosition(
-                                     position
-                             ) || structurePositions.contains(position),
+                             planningWorld,
+                             position -> planningWorld.isMaterializedRoadPosition(position)
+                                     || structurePositions.contains(position),
                              limits.maximumAffectedBlocks()
                      );
             if (!(clearance instanceof BlockPlanResult.Success cleared)) {

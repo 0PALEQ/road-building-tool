@@ -3,6 +3,7 @@ package com.cookiecraftmods.roadbuilder.placement;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.state.properties.SlabType;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -49,6 +50,12 @@ public final class SunkenRoadPlanner {
 
     public BlockPlanResult excavate(BlockPlacementPlan structures, Set<BlockPos> surfaces,
             PlacementBlockWorld world, Predicate<BlockPos> existingRoad, int maximumBlocks) {
+        return excavate(structures, surfaces, Set.of(), world, existingRoad, maximumBlocks);
+    }
+
+    public BlockPlanResult excavate(BlockPlacementPlan structures, Set<BlockPos> surfaces,
+            Set<BlockPos> retainingWalls, PlacementBlockWorld world,
+            Predicate<BlockPos> existingRoad, int maximumBlocks) {
         if (surfaces.isEmpty()) return new BlockPlanResult.Success(structures);
         Map<BlockPos, PlannedBlock> targets = new LinkedHashMap<>();
         structures.blocks().forEach(block -> targets.put(block.position(), block));
@@ -56,6 +63,8 @@ public final class SunkenRoadPlanner {
         ArrayDeque<BlockPos> pending = new ArrayDeque<>();
         surfaces.forEach(position -> offer(position, floors, pending));
         Set<Column> roadColumns = Set.copyOf(floors.keySet());
+        Set<Column> retainedColumns = new HashSet<>();
+        retainingWalls.forEach(position -> retainedColumns.add(Column.of(position)));
         List<BlockPos> excavation = new ArrayList<>();
         var wallMaterial = RoadStructureMaterialSet.standard().retainingWall().getBlock();
 
@@ -108,6 +117,12 @@ public final class SunkenRoadPlanner {
                         blockedSlope = true;
                         break;
                     }
+                    if (protectedRoad && !blockEntity && !fluid && y == floorY + 1
+                            && state.getBlock() instanceof SlabBlock && state.getValue(SlabBlock.TYPE) == SlabType.BOTTOM
+                            && world.blockState(floor).blocksMotion()) {
+                        // Keep the existing half-block road step and check the space above it.
+                        continue;
+                    }
                     if (protectedRoad && state.blocksMotion()
                             && y - floorY > RoadOverpassPlanner.MINIMUM_FREE_HEIGHT) {
                         // A protected roof or deck can stay over a road with enough headroom.
@@ -133,7 +148,8 @@ public final class SunkenRoadPlanner {
             if (!cutTerrain || coveredRoad) continue;
             for (int[] direction : DIRECTIONS) {
                 BlockPos next = floor.offset(direction[0], 1, direction[1]);
-                if (roadColumns.contains(Column.of(next)) || existingRoad.test(next)
+                if (roadColumns.contains(Column.of(next)) || retainedColumns.contains(Column.of(next))
+                        || existingRoad.test(next)
                         || world.hasBlockEntity(next)) continue;
                 offer(next, floors, pending);
             }

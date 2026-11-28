@@ -9,12 +9,8 @@ import com.cookiecraftmods.roadbuilder.network.RoadNode;
 import com.cookiecraftmods.roadbuilder.network.RoadNodePortResolver;
 import com.cookiecraftmods.roadbuilder.network.RoadSegment;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -72,10 +68,7 @@ public final class SmoothRoadTransitionMaterializer {
         CrossSection wideSection = crossSection(wide, node);
         Optional<ResolvedRoadSurface> narrowSurface = surface(narrow);
         Optional<ResolvedRoadSurface> wideSurface = surface(wide);
-        Optional<SurfaceMaterials> narrowMaterials = materials(narrow);
-        Optional<SurfaceMaterials> wideMaterials = materials(wide);
-        if (narrowMaterials.isEmpty() || wideMaterials.isEmpty()
-                || narrowSurface.isEmpty() || wideSurface.isEmpty()) {
+        if (narrowSurface.isEmpty() || wideSurface.isEmpty()) {
             return failure(BlockPlanFailureCode.UNKNOWN_SURFACE_BLOCK);
         }
         narrowSection = narrowSection.withSurface(narrowSurface.orElseThrow());
@@ -116,7 +109,7 @@ public final class SmoothRoadTransitionMaterializer {
                 wideSection,
                 narrowSection
         );
-        Map<BlockPos, PlannedBlock> blocks = new LinkedHashMap<>();
+        Map<Column, SurfaceCell> cells = new LinkedHashMap<>();
         for (int longitudinalIndex = 0;
              longitudinalIndex <= longitudinalSteps;
              longitudinalIndex++) {
@@ -144,9 +137,15 @@ public final class SmoothRoadTransitionMaterializer {
                     narrowSection.positiveSidewalkWidth(),
                     eased
             );
-            SurfaceMaterials selectedMaterials = progress < 0.5
-                    ? wideMaterials.orElseThrow()
-                    : narrowMaterials.orElseThrow();
+            CrossSection section = progress < 0.5 ? wideSection : narrowSection;
+            double verticalLevel = Math.rint(sample.position().y() * 2.0) / 2.0;
+            Map<Column, MarkingColumn> markings = new LinkedHashMap<>();
+            for (MarkingTransition marking : markingTransitions) {
+                Optional<MarkingColumn> selected = marking.column(progress);
+                if (selected.isEmpty()) continue;
+                RoadPoint position = sample.position().add(right.scale(marking.lateralOffset(eased)));
+                markings.put(new Column(floorToInt(position.x()), floorToInt(position.z())), selected.orElseThrow());
+            }
 
             for (int lateralIndex = 0;
                  lateralIndex <= lateralSteps;
@@ -159,68 +158,37 @@ public final class SmoothRoadTransitionMaterializer {
                 RoadPoint position = sample.position().add(right.scale(lateral));
                 int blockX = floorToInt(position.x());
                 int blockZ = floorToInt(position.z());
-                double cellLateral = (blockX + 0.5 - sample.position().x())
-                        * right.x()
-                        + (blockZ + 0.5 - sample.position().z()) * right.z();
-                if (Math.abs(cellLateral) > halfWidth + CELL_MARGIN) {
+                double dx = blockX + 0.5 - sample.position().x();
+                double dz = blockZ + 0.5 - sample.position().z();
+                double cellLateral = dx * right.x() + dz * right.z();
+                if (Math.abs(cellLateral) > halfWidth + 1.0e-9) {
                     continue;
                 }
+                Column column = new Column(blockX, blockZ);
+                double distanceSquared = dx * dx + dz * dz;
+                SurfaceCell previous = cells.get(column);
+                if (previous != null && previous.distanceSquared() <= distanceSquared) continue;
+
                 boolean targetSidewalk = cellLateral < 0.0
                         ? cellLateral <= -halfWidth + negativeSidewalk
                         : cellLateral >= halfWidth - positiveSidewalk;
-                ResolvedRoadSurface surface = targetSidewalk
-                        ? selectedMaterials.sidewalk()
-                        : selectedMaterials.pavement();
-                double verticalLevel = Math.rint(sample.position().y() * 2.0) / 2.0;
-                ResolvedRoadSurface.SurfacePlacement target = surface.targetPlacement(
-                        0,
-                        distanceFromNode,
-                        blockX,
-                        blockZ,
-                        verticalLevel
-                );
-                blocks.put(target.position(), new PlannedBlock(
-                        target.position(),
-                        target.state()
-                ));
-                if (blocks.size() > maximumAffectedBlocks) {
-                    return failure(BlockPlanFailureCode.BLOCK_LIMIT_EXCEEDED);
-                }
-            }
-            for (MarkingTransition marking : markingTransitions) {
-                Optional<MarkingColumn> selected = marking.column(progress);
-                if (selected.isEmpty()) {
-                    continue;
-                }
-                double lateral = marking.lateralOffset(eased);
-                RoadPoint position = sample.position().add(right.scale(lateral));
-                int blockX = floorToInt(position.x());
-                int blockZ = floorToInt(position.z());
-                double verticalLevel = Math.rint(sample.position().y() * 2.0)
-                        / 2.0;
-                ResolvedRoadSurface.SurfacePlacement target = selected
-                        .orElseThrow()
-                        .targetPlacement(
-                                distanceFromNode,
-                                blockX,
-                                blockZ,
-                                verticalLevel
-                        );
-                blocks.put(target.position(), new PlannedBlock(
-                        target.position(),
-                        target.state()
-                ));
-                if (blocks.size() > maximumAffectedBlocks) {
+                MarkingColumn marking = markings.get(column);
+                ResolvedRoadSurface.SurfacePlacement target = marking == null
+                        ? section.targetPlacement(cellLateral, halfWidth, targetSidewalk,
+                                blockX, blockZ, verticalLevel)
+                        : marking.targetPlacement(distanceFromNode, blockX, blockZ, verticalLevel);
+                cells.put(column, new SurfaceCell(new PlannedBlock(target.position(), target.state()), distanceSquared));
+                if (cells.size() > maximumAffectedBlocks) {
                     return failure(BlockPlanFailureCode.BLOCK_LIMIT_EXCEEDED);
                 }
             }
         }
-        if (blocks.isEmpty()) {
+        if (cells.isEmpty()) {
             return failure(BlockPlanFailureCode.INVALID_GEOMETRY);
         }
         return new BlockPlanResult.Success(BlockPlacementPlan.create(
                 dimension,
-                new ArrayList<>(blocks.values())
+                cells.values().stream().map(SurfaceCell::block).toList()
         ));
     }
 
@@ -283,12 +251,19 @@ public final class SmoothRoadTransitionMaterializer {
                 transitionLength * 0.45,
                 Math.max(2.0, chord * 0.4)
         );
-        return new CubicBezierGeometry(
-                start,
-                start.add(startTangent.scale(handle)),
-                end.subtract(endTangent.scale(handle)),
-                end
-        );
+        RoadPoint first = start.add(startTangent.scale(handle));
+        RoadPoint second = end.subtract(endTangent.scale(handle));
+        double minY = Math.min(start.y(), end.y());
+        double maxY = Math.max(start.y(), end.y());
+        double firstY = Math.max(minY, Math.min(maxY, first.y()));
+        double secondY = Math.max(minY, Math.min(maxY, second.y()));
+        // A tangent at the seam may point out of the elevation range of the taper.
+        if ((end.y() > start.y() && firstY > secondY) || (end.y() < start.y() && firstY < secondY)) {
+            firstY = (firstY + secondY) * 0.5;
+            secondY = firstY;
+        }
+        return new CubicBezierGeometry(start, new RoadPoint(first.x(), firstY, first.z()),
+                new RoadPoint(second.x(), secondY, second.z()), end);
     }
 
     private static RoadPoint boundaryPosition(RoadSegment segment, RoadNode node) {
@@ -356,31 +331,6 @@ public final class SmoothRoadTransitionMaterializer {
         return columns.get(selected);
     }
 
-    private static Optional<SurfaceMaterials> materials(RoadSegment segment) {
-        ResourceLocation pavementId = segment.presetSnapshot()
-                .intersectionStyle().pavementBlock();
-        ResourceLocation sidewalkId = segment.presetSnapshot().surfaceBands().stream()
-                .filter(band -> band.role() == RoadSurfaceRole.SIDEWALK)
-                .findFirst()
-                .map(band -> band.block())
-                .orElse(pavementId);
-        Optional<BlockState> pavement = BuiltInRegistries.BLOCK
-                .getOptional(pavementId)
-                .map(RoadBlockStateFactory::solid);
-        Optional<BlockState> sidewalk = BuiltInRegistries.BLOCK
-                .getOptional(sidewalkId)
-                .map(RoadBlockStateFactory::solid);
-        if (pavement.isEmpty() || sidewalk.isEmpty()
-                || pavement.orElseThrow().isAir()
-                || sidewalk.orElseThrow().isAir()) {
-            return Optional.empty();
-        }
-        return Optional.of(new SurfaceMaterials(
-                new ResolvedRoadSurface(1, pavement.orElseThrow()),
-                new ResolvedRoadSurface(1, sidewalk.orElseThrow())
-        ));
-    }
-
     private static RoadVector outwardTangent(RoadSegment segment, RoadNode node) {
         boolean startsAtNode = segment.startNodeId().equals(node.id());
         RoadVector tangent = segment.referenceGeometry().sample(
@@ -414,8 +364,8 @@ public final class SmoothRoadTransitionMaterializer {
 
     private record CrossSection(
             List<RoadSurfaceRole> roles,
-            double negativeSidewalkWidth,
-            double positiveSidewalkWidth,
+            int negativeSidewalkWidth,
+            int positiveSidewalkWidth,
             ResolvedRoadSurface surface,
             boolean reversed
     ) {
@@ -427,10 +377,26 @@ public final class SmoothRoadTransitionMaterializer {
             return roles.size();
         }
 
-        boolean isSidewalk(double lateral) {
-            int column = (int) Math.floor(lateral + width() / 2.0);
-            column = Math.max(0, Math.min(roles.size() - 1, column));
-            return roles.get(column) == RoadSurfaceRole.SIDEWALK;
+        ResolvedRoadSurface.SurfacePlacement targetPlacement(double lateral, double halfWidth, boolean sidewalk,
+                int x, int z, double y) {
+            int width = roles.size();
+            int first = 0;
+            int last = width - 1;
+            if (sidewalk && lateral < 0 && negativeSidewalkWidth > 0) {
+                last = negativeSidewalkWidth - 1;
+            } else if (sidewalk && lateral >= 0 && positiveSidewalkWidth > 0) {
+                first = width - positiveSidewalkWidth;
+            } else if (negativeSidewalkWidth + positiveSidewalkWidth < width) {
+                first = negativeSidewalkWidth;
+                last = width - positiveSidewalkWidth - 1;
+            }
+            int column = (int) Math.floor((lateral / (2.0 * halfWidth) + 0.5) * width);
+            column = Math.max(first, Math.min(last, column));
+            int sourceColumn = reversed ? width - 1 - column : column;
+            if (roles.get(column) == RoadSurfaceRole.MARKING) {
+                return surface.targetCrosswalkPlacement(sourceColumn, false, x, z, y);
+            }
+            return surface.targetPlacement(sourceColumn, 0.0, x, z, y);
         }
 
         CrossSection withSurface(ResolvedRoadSurface resolved) {
@@ -504,9 +470,7 @@ public final class SmoothRoadTransitionMaterializer {
         }
     }
 
-    private record SurfaceMaterials(
-            ResolvedRoadSurface pavement,
-            ResolvedRoadSurface sidewalk
-    ) {
-    }
+    private record Column(int x, int z) {}
+
+    private record SurfaceCell(PlannedBlock block, double distanceSquared) {}
 }

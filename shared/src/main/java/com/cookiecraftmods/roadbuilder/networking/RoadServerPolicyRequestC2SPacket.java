@@ -10,7 +10,7 @@ import java.util.UUID;
 public record RoadServerPolicyRequestC2SPacket(int protocolVersion, UUID requestId, Change change)
         implements RoadPacket {
     public static final RoadPacketType<RoadServerPolicyRequestC2SPacket> TYPE = RoadPacketType.create(
-            MinecraftIds.id("roadbuilder", "server_policy_request_v1"), RoadServerPolicyRequestC2SPacket::new);
+            MinecraftIds.id("roadbuilder", "server_policy_request_v2"), RoadServerPolicyRequestC2SPacket::new);
 
     public RoadServerPolicyRequestC2SPacket {
         PacketValidation.requireProtocolVersion(protocolVersion);

@@ -1,5 +1,6 @@
 package com.cookiecraftmods.roadbuilder.networking;
 
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.geometry.CubicBezierGeometry;
 import com.cookiecraftmods.roadbuilder.geometry.FreehandGeometry;
@@ -517,7 +518,7 @@ public final class RoadGraphPacketCodecs {
         buffer.writeVarInt(segment.presetRevision());
 
         RoadPresetSnapshot preset = segment.presetSnapshot();
-        buffer.writeBoolean(preset.sunkenRoad());
+        buffer.writeByte(preset.structure().serializedId());
         buffer.writeVarInt(preset.surfaceBlockWidth());
         PacketValidation.writeBoundedId(buffer, preset.surfaceBlock());
         buffer.writeVarInt(preset.surfaceBands().size());
@@ -568,7 +569,7 @@ public final class RoadGraphPacketCodecs {
         if (presetRevision < 1) {
             throw new IllegalArgumentException("preset revision must be positive");
         }
-        boolean sunkenRoad = buffer.readBoolean();
+        RoadStructureSettings structure = RoadStructureSettings.fromSerializedId(buffer.readUnsignedByte());
         int surfaceWidth = buffer.readVarInt();
         ResourceLocation surfaceBlock = PacketValidation.readBoundedId(buffer, "surfaceBlock");
         int surfaceBandCount = readCount(
@@ -677,7 +678,7 @@ public final class RoadGraphPacketCodecs {
                         surfaceBands,
                         classification,
                         intersectionStyle,
-                        sunkenRoad
+                        structure
                 ),
                 List.copyOf(laneIds)
         );

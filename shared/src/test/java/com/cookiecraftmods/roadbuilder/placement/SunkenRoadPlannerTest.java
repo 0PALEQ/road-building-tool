@@ -163,6 +163,51 @@ class SunkenRoadPlannerTest {
         assertFalse(plan.blocks().stream().anyMatch(b -> b.targetState().is(Blocks.POLISHED_ANDESITE)));
     }
 
+    @Test void excavationPreservesAnExistingHalfBlockRoadStepOnTheNewFloor() {
+        var floor = new BlockPos(829, 65, 523);
+        var step = floor.above();
+        var surface = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(floor, Blocks.GRAY_CONCRETE.defaultBlockState())));
+        var planner = new SunkenRoadPlanner();
+        for (var slab : List.of(Blocks.SMOOTH_QUARTZ_SLAB, Blocks.GRANITE_SLAB)) {
+            var world = new Terrain(65) {
+                @Override public BlockState blockState(BlockPos position) {
+                    if (position.equals(step)) return slab.defaultBlockState();
+                    if (position.equals(step.above())) return MinecraftBlocks.shortGrass().defaultBlockState();
+                    return super.blockState(position);
+                }
+
+                @Override public int highestBlockY(int x, int z) { return step.above().getY(); }
+            };
+            var result = assertInstanceOf(BlockPlanResult.Success.class,
+                    planner.excavate(surface, Set.of(floor), world, step::equals, 20000)).plan();
+            assertFalse(result.positions().contains(step));
+            assertTrue(result.blocks().contains(new PlannedBlock(step.above(), Blocks.AIR.defaultBlockState())));
+        }
+    }
+
+    @Test void excavationStillRejectsAnUpperHalfSlabOrAnOverheadSlab() {
+        var floor = new BlockPos(829, 65, 523);
+        var surface = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(floor, Blocks.GRAY_CONCRETE.defaultBlockState())));
+        var planner = new SunkenRoadPlanner();
+        for (var block : List.of(
+                new PlannedBlock(floor.above(), Blocks.GRANITE_SLAB.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.SlabBlock.TYPE,
+                                net.minecraft.world.level.block.state.properties.SlabType.TOP)),
+                new PlannedBlock(floor.above(2), Blocks.GRANITE_SLAB.defaultBlockState()))) {
+            var world = new Terrain(65) {
+                @Override public BlockState blockState(BlockPos position) {
+                    return position.equals(block.position()) ? block.targetState() : super.blockState(position);
+                }
+
+                @Override public int highestBlockY(int x, int z) { return block.position().getY(); }
+            };
+            assertEquals(new BlockPlanResult.Failure(BlockPlanFailureCode.EXCAVATION_OBSTRUCTED),
+                    planner.excavate(surface, Set.of(floor), world, block.position()::equals, 20000));
+        }
+    }
+
     @Test void junctionCanClearAnExistingSlabAlreadyScheduledForRemoval() {
         var floor = new BlockPos(551, 63, 1274);
         var oldSlab = floor.above();

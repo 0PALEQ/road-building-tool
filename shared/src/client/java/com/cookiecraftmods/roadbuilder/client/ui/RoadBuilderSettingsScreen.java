@@ -43,6 +43,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
     private final EnumMap<Distance, String> distances = new EnumMap<>(Distance.class);
     private final EnumMap<Distance, EditBox> distanceBoxes = new EnumMap<>(Distance.class);
     private final List<Row> rows = new ArrayList<>();
+    private final RoadServerPolicyPanel serverPolicy = new RoadServerPolicyPanel();
     private final RoadPackImportPanel packImport = new RoadPackImportPanel();
     private Section section = Section.CAMERA;
     private Section personalSection = Section.CAMERA;
@@ -61,6 +62,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
     private boolean rebuildPending;
     private boolean invalidDraft;
     private boolean saveFailed;
+    private boolean showPackImport;
 
     public RoadBuilderSettingsScreen(
             RoadBuilderClientPreferences preferences,
@@ -111,15 +113,17 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
         int bodyMargin = section == Section.SERVER ? 100 : 94;
         body = new UiRectangle(left, tabY + 24, contentWidth, Math.max(1, panel.height() - bodyMargin));
         if (section == Section.SERVER) {
-            packImport.addControls(body, this::addRenderableWidget);
-            int halfFooter = Math.max(1, (contentWidth - GAP) / 2);
-            int backWidth = Math.min(100, halfFooter);
-            int configWidth = Math.min(150, halfFooter);
-            addButton(new UiRectangle(left, panel.bottom() - 26, configWidth, 20),
-                    text("server_policy.open"), RoadTextButton.Style.NORMAL,
-                    () -> minecraft.setScreen(new RoadServerPolicyScreen(this, minecraft.getConnection())));
-            addButton(new UiRectangle(body.right() - backWidth, panel.bottom() - 26, backWidth, 20),
-                    CommonComponents.GUI_BACK, RoadTextButton.Style.NORMAL, () -> selectSection(personalSection));
+            int footerY = panel.bottom() - 26;
+            if (showPackImport) {
+                packImport.addControls(body, this::addRenderableWidget);
+                int backWidth = Math.min(100, contentWidth);
+                addButton(new UiRectangle(body.right() - backWidth, footerY, backWidth, 20),
+                        CommonComponents.GUI_BACK, RoadTextButton.Style.NORMAL, this::closePackImport);
+            } else {
+                serverPolicy.open(minecraft.getConnection());
+                serverPolicy.addControls(body, footerY, font, this::addRenderableWidget,
+                        () -> selectSection(personalSection), this::openPackImport);
+            }
             return;
         }
 
@@ -177,14 +181,37 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
     }
 
     private void selectSection(Section target) {
-        if (section != target) {
-            section = target;
-            if (target == Section.SERVER) {
-                packImport.open(minecraft.getConnection());
-            } else {
-                personalSection = target;
+        if (section == target) {
+            if (target == Section.SERVER && showPackImport) {
+                closePackImport();
             }
-            rebuildPending = true;
+            return;
+        }
+        section = target;
+        showPackImport = false;
+        if (target != Section.SERVER) {
+            personalSection = target;
+        }
+        rebuildPending = true;
+    }
+
+    private void openPackImport() {
+        packImport.open(minecraft.getConnection());
+        showPackImport = true;
+        rebuildPending = true;
+    }
+
+    private void closePackImport() {
+        showPackImport = false;
+        rebuildPending = true;
+    }
+
+    @Override
+    public void onClose() {
+        if (section == Section.SERVER && showPackImport) {
+            closePackImport();
+        } else {
+            super.onClose();
         }
     }
 
@@ -333,11 +360,14 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
 
     @Override
     public void tick() {
-        if (rebuildPending) {
+        var connection = minecraft.getConnection();
+        serverPolicy.tick(connection);
+        packImport.tick(connection);
+        boolean policyChanged = section == Section.SERVER && !showPackImport && serverPolicy.needsRebuild();
+        if (rebuildPending || policyChanged) {
             rebuildControls();
-            setFocused(sectionButton);
+            setFocused(policyChanged ? serverPolicy.selectedTab() : sectionButton);
         }
-        packImport.tick(minecraft.getConnection());
         distanceBoxes.values().forEach(RoadBuilderSettingsScreen::tickEditBox);
     }
 
@@ -354,10 +384,20 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
         graphics.drawString(font, headerTitle, titleX, panel.y() + 11, TEXT_PRIMARY, false);
         graphics.fill(body.x(), body.y(), body.right(), body.bottom(), BACKGROUND_PANEL);
         graphics.renderOutline(body.x(), body.y(), body.width(), body.height(), BORDER_PANEL);
-        if (section == Section.SERVER && !rebuildPending) {
-            packImport.render(graphics, font);
-            packImport.renderStatus(graphics, font, panel.bottom() - 45, 2);
+        if (section == Section.SERVER) {
+            if (!rebuildPending) {
+                int statusY = panel.bottom() - 45;
+                if (showPackImport) {
+                    packImport.render(graphics, font);
+                    packImport.renderStatus(graphics, font, statusY, 2);
+                } else {
+                    serverPolicy.render(graphics, body, statusY);
+                }
+            }
             super.render(graphics, mouseX, mouseY, partialTick);
+            if (!rebuildPending && !showPackImport) {
+                serverPolicy.renderFieldOutlines(graphics);
+            }
             return;
         }
         int labelX = body.x() + PADDING;

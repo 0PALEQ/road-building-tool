@@ -6,6 +6,10 @@ import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
 import com.cookiecraftmods.roadbuilder.geometry.ReferenceGeometry;
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.geometry.RoadVector;
+import com.cookiecraftmods.roadbuilder.RoadBuilder;
+import com.cookiecraftmods.roadbuilder.network.RoadId;
+import com.cookiecraftmods.roadbuilder.network.RoadSegment;
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.Blocks;
@@ -38,6 +42,7 @@ public final class RoadStructurePlanner {
     private static final int CUT_WALL_HEIGHT =
             RoadTunnelPlanner.FREE_HEIGHT + 2;
     private static final int MINIMUM_EXPOSED_HEIGHT = 2;
+    private static final int MINIMUM_RETAINING_HEIGHT = 5;
     private static final int AT_GRADE_ROAD_GAP = 1;
     private static final int[][] CARDINAL_DIRECTIONS = {
             {1, 0}, {-1, 0}, {0, 1}, {0, -1}
@@ -107,7 +112,12 @@ public final class RoadStructurePlanner {
             );
         }
 
-        surfacePlan = prepareStructureSurface(surfacePlan, spans, world, existingRoadPosition);
+        Map<GroundKey, Ground> groundCache = new HashMap<>();
+        RoadStructureProfile profile = new RoadStructureProfile(spans);
+        Map<BlockPos, RoadStructureProfile.Location> locations = structureLocations(surfacePlan, spans, profile);
+        Map<BlockPos, Support> supports = supportProfile(
+                surfacePlan, profile, locations, world, existingRoadPosition, groundCache);
+        surfacePlan = prepareStructureSurface(surfacePlan, spans, world, existingRoadPosition, supports);
         Map<BlockPos, PlannedBlock> targets = new LinkedHashMap<>();
         Set<BlockPos> surfacePositions = new HashSet<>();
         Set<BlockPos> roadSurfacePositions = new HashSet<>();
@@ -124,11 +134,14 @@ public final class RoadStructurePlanner {
             }
         }
 
-        Set<BlockPos> sunkenSurfaces = SunkenRoadPlanner.surfacePositions(surfacePlan, spans);
-        Map<GroundKey, Ground> groundCache = new HashMap<>();
+        Set<BlockPos> sunkenSurfaces = new HashSet<>(SunkenRoadPlanner.surfacePositions(surfacePlan, spans));
         Map<HorizontalColumn, EmbankmentCandidate> embankments =
                 new HashMap<>();
         Set<BlockPos> railingSurfacePositions = new HashSet<>();
+        Map<BlockPos, RoadStructureProfile.Location> quayRailings = new HashMap<>();
+        Set<BlockPos> deckSurfaces = new HashSet<>();
+        Map<BlockPos, Boolean> cutWalls = new HashMap<>();
+        Set<BlockPos> basicCutWalls = new HashSet<>();
         for (PlannedBlock surface : surfacePlan.blocks()) {
             if (surface.targetState().isAir()) {
                 continue;
@@ -155,7 +168,26 @@ public final class RoadStructurePlanner {
                     besideLowerRoad = true;
                 }
             }
-            boolean deck = requiresDeck(ground, verticalGap, roadBelow);
+            Support support = supports.get(position);
+            var location = locations.get(position);
+            var settings = location == null ? RoadStructureSettings.LEGACY : location.settings();
+            var type = settings.type();
+            boolean deck = support == Support.DECK;
+            boolean quay = sideEdge && location != null && (location.quayAt(0, 0)
+                    || location.span().roadWidth() == 1 && settings.quaySide() != RoadStructureSettings.QuaySide.NONE);
+            if (sideEdge && (type == RoadStructureSettings.Type.SOLID_BASE || quay)) {
+                railingSurfacePositions.add(position);
+            }
+            if (quay) {
+                quayRailings.put(position, location);
+                if (!addQuayWall(targets, surfacePositions, position, location, spans, footprint,
+                        world, existingRoadPosition, groundCache, maximumAffectedBlocks)) {
+                    return failure();
+                }
+            }
+            if (type == RoadStructureSettings.Type.BASIC) {
+                sunkenSurfaces.add(position);
+            }
             // Clear vegetation below the deck without treating trunks as foundations.
             for (int y = position.getY() - 1; y > ground.position().getY(); y--) {
                 BlockPos obstacle = new BlockPos(position.getX(), y, position.getZ());
@@ -166,18 +198,36 @@ public final class RoadStructurePlanner {
             }
 
             if (deck) {
+                deckSurfaces.add(position);
+                int deckFloor = ground.position().getY();
+                if (roadBelow && type != RoadStructureSettings.Type.LEGACY
+                        && type != RoadStructureSettings.Type.VIADUCT) {
+                    deckFloor += RoadOverpassPlanner.MINIMUM_FREE_HEIGHT;
+                    if (position.getY() <= deckFloor) {
+                        RoadBuilder.LOGGER.warn(
+                                "Rejected road crossing: surface={}, lowerRoad={}, freeHeight={}, required={}",
+                                position.toShortString(), ground.position().toShortString(),
+                                verticalGap - 1, RoadOverpassPlanner.MINIMUM_FREE_HEIGHT);
+                        return new BlockPlanResult.Failure(BlockPlanFailureCode.EXCAVATION_OBSTRUCTED);
+                    }
+                } else if (type == RoadStructureSettings.Type.VIADUCT
+                        && !existingRoadPosition.test(ground.position())) {
+                    deckFloor = Math.max(world.minimumBuildHeight() - 1,
+                            Math.min(deckFloor, position.getY() - DECK_THICKNESS - 1));
+                }
                 if (!addDeck(
                         targets,
                         surfacePositions,
                         position,
-                        ground.position().getY(),
+                        deckFloor,
                         sideEdge,
                         maximumAffectedBlocks
                 )) {
                     return failure();
                 }
                 railingSurfacePositions.add(position);
-                if (besideLowerRoad && !roadBelow && ground.solid() && !ground.fluidEncountered()) {
+                if (type == RoadStructureSettings.Type.LEGACY
+                        && besideLowerRoad && !roadBelow && ground.solid() && !ground.fluidEncountered()) {
                     for (int y = position.getY() - 1;
                             y > ground.position().getY(); y--) {
                         BlockPos wall = new BlockPos(position.getX(), y, position.getZ());
@@ -187,32 +237,34 @@ public final class RoadStructurePlanner {
                     }
                 }
             } else if (verticalGap > 1) {
-                if (sideEdge && verticalGap > MAXIMUM_TERRAIN_FILL_HEIGHT) {
+                if (sideEdge && support == Support.SOLID_BASE) {
                     railingSurfacePositions.add(position);
                 }
-                BlockState interior = verticalGap
-                        <= MAXIMUM_TERRAIN_FILL_HEIGHT
-                        ? materials.terrainFill()
-                        : materials.reinforcedBase();
-                BlockState state = besideLowerRoad || (sideEdge
-                        && verticalGap > MAXIMUM_TERRAIN_FILL_HEIGHT)
-                        ? materials.retainingWall()
-                        : interior;
+                boolean wall = quay || type != RoadStructureSettings.Type.SOLID_BASE
+                        && (besideLowerRoad || sideEdge && support == Support.SOLID_BASE);
+                BlockState state;
+                if (wall) {
+                    state = materials.retainingWall();
+                } else if (type == RoadStructureSettings.Type.SOLID_BASE) {
+                    state = solidBaseMaterial(location.span(), position);
+                } else {
+                    state = support == Support.EMBANKMENT ? materials.terrainFill() : materials.reinforcedBase();
+                }
                 for (int y = position.getY() - 1;
                         y > ground.position().getY();
                         y--) {
-                    BlockPos support = new BlockPos(
+                    BlockPos supportBlock = new BlockPos(
                             position.getX(),
                             y,
                             position.getZ()
                     );
-                    if (existingRoadPosition.test(support)) {
+                    if (existingRoadPosition.test(supportBlock)) {
                         continue;
                     }
                     if (!put(
                             targets,
                             surfacePositions,
-                            support,
+                            supportBlock,
                             state,
                             maximumAffectedBlocks
                     )) {
@@ -221,40 +273,43 @@ public final class RoadStructurePlanner {
                 }
             }
             if (edge
-                    && !deck
+                    && support == Support.EMBANKMENT
+                    && type != RoadStructureSettings.Type.TUNNEL
                     && !besideLowerRoad
-                    && verticalGap > 1
-                    && verticalGap <= MAXIMUM_TERRAIN_FILL_HEIGHT) {
+                    && verticalGap > 1) {
                 addEmbankmentCandidates(
                         embankments,
                         position,
                         footprint,
-                        verticalGap - 1
+                        Math.min(verticalGap, MAXIMUM_TERRAIN_FILL_HEIGHT) - 1,
+                        location
                 );
             }
 
-            if (sideEdge
-                    && !sunkenSurfaces.contains(position)
+            if (sideEdge && !settings.sunkenRoad()
                     && !deck
                     && !roadBelow
                     && !ground.fluidEncountered()
-                    && verticalGap <= MAXIMUM_SOLID_BASE_HEIGHT
-                    && !addCutWalls(
-                            targets,
-                            surfacePositions,
-                            position,
-                            footprint,
-                            spans,
-                            world,
-                            existingRoadPosition,
-                            maximumAffectedBlocks
-                    )) {
-                return failure();
+                    && (type == RoadStructureSettings.Type.BASIC
+                    || type == RoadStructureSettings.Type.LEGACY
+                            && !sunkenSurfaces.contains(position) && verticalGap <= MAXIMUM_SOLID_BASE_HEIGHT)) {
+                collectCutWalls(cutWalls, basicCutWalls, position, footprint, spans, world,
+                        existingRoadPosition, type == RoadStructureSettings.Type.BASIC);
             }
+        }
+
+        profile.mergeShortRuns(cutWalls, (position, buildWall) -> buildWall
+                ? hasCutTerrain(position, 1, world, existingRoadPosition)
+                : !hasCutTerrain(position, basicCutWalls.contains(position) ? MINIMUM_RETAINING_HEIGHT * 2
+                        : RoadTunnelPlanner.FREE_HEIGHT + 1, world, existingRoadPosition));
+        if (!addCutWalls(targets, surfacePositions, cutWalls, basicCutWalls, world,
+                existingRoadPosition, maximumAffectedBlocks)) {
+            return failure();
         }
 
         Set<BlockPos> barrierPositions = barrierPositions(
                 railingSurfacePositions,
+                quayRailings,
                 roadSurfacePositions,
                 spans,
                 world,
@@ -263,7 +318,9 @@ public final class RoadStructurePlanner {
         // A terrain cut wall beside the road is not an exposed drop.
         barrierPositions.removeIf(position -> {
             PlannedBlock curb = targets.get(position.below());
-            return curb != null && !curb.targetState().isAir();
+            return (curb != null && !curb.targetState().isAir())
+                    || (cutWalls.containsKey(position.below())
+                    && hasCutTerrain(position.below(), 1, world, existingRoadPosition));
         });
         Set<BlockPos> presetBarriers = new HashSet<>();
         for (StructureSpan span : spans) {
@@ -330,17 +387,20 @@ public final class RoadStructurePlanner {
                     surfacePositions,
                     span.geometry(),
                     span.roadWidth(),
+                    span.structure().type() == RoadStructureSettings.Type.VIADUCT,
                     world,
                     existingRoadPosition,
                     footprint,
+                    deckSurfaces,
                     groundCache,
                     maximumAffectedBlocks
             )) {
                 return failure();
             }
         }
+        basicCutWalls.removeIf(position -> !cutWalls.getOrDefault(position, false));
         return new SunkenRoadPlanner().excavate(BlockPlacementPlan.create(
-                surfacePlan.dimension(), targets.values()), sunkenSurfaces,
+                surfacePlan.dimension(), targets.values()), sunkenSurfaces, basicCutWalls,
                 world, existingRoadPosition, maximumAffectedBlocks);
     }
 
@@ -358,7 +418,22 @@ public final class RoadStructurePlanner {
             BlockPlacementPlan surface, List<StructureSpan> spans,
             PlacementBlockWorld world, Predicate<BlockPos> existingRoadPosition
     ) {
-        surface = prepareBridgeMedians(surface, spans, world, existingRoadPosition);
+        boolean hasGrassMedian = spans.stream().flatMap(span -> span.surfaceBands().stream())
+                .anyMatch(band -> band.role() == RoadSurfaceRole.GRASS_MEDIAN);
+        RoadStructureProfile profile = new RoadStructureProfile(spans);
+        Map<BlockPos, Support> supports = hasGrassMedian
+                ? supportProfile(surface, profile, structureLocations(surface, spans, profile),
+                        world, existingRoadPosition, new HashMap<>())
+                : Map.of();
+        return prepareStructureSurface(surface, spans, world, existingRoadPosition, supports);
+    }
+
+    private BlockPlacementPlan prepareStructureSurface(
+            BlockPlacementPlan surface, List<StructureSpan> spans,
+            PlacementBlockWorld world, Predicate<BlockPos> existingRoadPosition,
+            Map<BlockPos, Support> supports
+    ) {
+        surface = prepareBridgeMedians(surface, spans, supports);
         Map<BlockPos, PlannedBlock> blocks = new LinkedHashMap<>();
         surface.blocks().forEach(block -> blocks.put(block.position(), block));
         Set<BlockPos> footprint = surface.blocks().stream()
@@ -416,8 +491,7 @@ public final class RoadStructurePlanner {
     }
 
     private BlockPlacementPlan prepareBridgeMedians(
-            BlockPlacementPlan surface, List<StructureSpan> spans,
-            PlacementBlockWorld world, Predicate<BlockPos> existingRoadPosition
+            BlockPlacementPlan surface, List<StructureSpan> spans, Map<BlockPos, Support> supports
     ) {
         if (spans.stream().flatMap(span -> span.surfaceBands().stream())
                 .noneMatch(band -> band.role() == RoadSurfaceRole.GRASS_MEDIAN)) {
@@ -425,7 +499,6 @@ public final class RoadStructurePlanner {
         }
         Map<BlockPos, PlannedBlock> blocks = new LinkedHashMap<>();
         surface.blocks().forEach(block -> blocks.put(block.position(), block));
-        Map<GroundKey, Ground> groundCache = new HashMap<>();
         for (StructureSpan span : spans) {
             BlockState replacement = span.surfaceBands().stream()
                     .filter(band -> band.role() == RoadSurfaceRole.CONCRETE_MEDIAN)
@@ -445,12 +518,7 @@ public final class RoadStructurePlanner {
                         if (block == null || !matchesBandMaterial(block.targetState(), band)) {
                             continue;
                         }
-                        Ground ground = groundBelow(position, world, existingRoadPosition, groundCache);
-                        int gap = position.getY() - ground.position().getY();
-                        boolean roadBelow = ground.solid() && gap > AT_GRADE_ROAD_GAP
-                                && existingRoadPosition.test(ground.position());
-                        boolean deck = requiresDeck(ground, gap, roadBelow);
-                        if (deck) {
+                        if (supports.get(position) == Support.DECK) {
                             BlockState state = replacement;
                             if (block.targetState().getBlock() instanceof SlabBlock
                                     && block.targetState().getValue(SlabBlock.TYPE) == SlabType.BOTTOM) {
@@ -607,6 +675,7 @@ public final class RoadStructurePlanner {
 
     private Set<BlockPos> barrierPositions(
             Set<BlockPos> railingSurfacePositions,
+            Map<BlockPos, RoadStructureProfile.Location> quayRailings,
             Set<BlockPos> roadSurfacePositions,
             List<StructureSpan> spans,
             PlacementBlockWorld world,
@@ -619,7 +688,11 @@ public final class RoadStructurePlanner {
             footprint.add(new HorizontalColumn(surface.getX(), surface.getZ()));
         }
         for (BlockPos surface : railingSurfacePositions) {
+            var quay = quayRailings.get(surface);
             for (int[] direction : CARDINAL_DIRECTIONS) {
+                if (quay != null && !quay.quayAt(direction[0], direction[1])) {
+                    continue;
+                }
                 BlockPos outer = surface.offset(direction[0], 0, direction[1]);
                 boolean existingLedge = existingRoadPosition.test(outer)
                         && world.blockState(outer).equals(materials.deckFascia())
@@ -832,7 +905,8 @@ public final class RoadStructurePlanner {
             Map<HorizontalColumn, EmbankmentCandidate> candidates,
             BlockPos surface,
             Set<HorizontalColumn> footprint,
-            int radius
+            int radius,
+            RoadStructureProfile.Location location
     ) {
         for (int xOffset = -radius; xOffset <= radius; xOffset++) {
             for (int zOffset = -radius; zOffset <= radius; zOffset++) {
@@ -841,6 +915,9 @@ public final class RoadStructurePlanner {
                         Math.abs(zOffset)
                 );
                 if (distance == 0) {
+                    continue;
+                }
+                if (location != null && location.quayAt(xOffset, zOffset)) {
                     continue;
                 }
                 HorizontalColumn column = new HorizontalColumn(
@@ -958,60 +1035,88 @@ public final class RoadStructurePlanner {
         return true;
     }
 
-    private boolean addCutWalls(
-            Map<BlockPos, PlannedBlock> targets,
-            Set<BlockPos> surfacePositions,
+    private static void collectCutWalls(
+            Map<BlockPos, Boolean> walls,
+            Set<BlockPos> basicWalls,
             BlockPos surface,
             Set<HorizontalColumn> footprint,
             List<StructureSpan> spans,
             PlacementBlockWorld world,
-            Predicate<BlockPos> existingRoadPosition,
+            Predicate<BlockPos> existingRoadPosition, boolean basic
+    ) {
+        for (int[] direction : CARDINAL_DIRECTIONS) {
+            BlockPos base = surface.offset(direction[0], 0, direction[1]);
+            if (footprint.contains(new HorizontalColumn(base.getX(), base.getZ()))
+                    || isEndDirection(surface, direction, spans)) {
+                continue;
+            }
+            if (basic) {
+                basicWalls.add(base);
+            }
+            int height = basic ? MINIMUM_RETAINING_HEIGHT : MINIMUM_EXPOSED_HEIGHT + 1;
+            walls.merge(base, hasCutTerrain(base, height, world, existingRoadPosition), Boolean::logicalOr);
+        }
+    }
+
+    private boolean addQuayWall(
+            Map<BlockPos, PlannedBlock> targets, Set<BlockPos> surfacePositions, BlockPos surface,
+            RoadStructureProfile.Location location, List<StructureSpan> spans, Set<HorizontalColumn> footprint,
+            PlacementBlockWorld world, Predicate<BlockPos> existingRoadPosition, Map<GroundKey, Ground> groundCache,
             int maximumAffectedBlocks
     ) {
         for (int[] direction : CARDINAL_DIRECTIONS) {
-            HorizontalColumn neighbor = new HorizontalColumn(
-                    surface.getX() + direction[0],
-                    surface.getZ() + direction[1]
-            );
-            if (footprint.contains(neighbor)) {
+            BlockPos edge = surface.offset(direction[0], 0, direction[1]);
+            if (!location.quayAt(direction[0], direction[1])
+                    || footprint.contains(new HorizontalColumn(edge.getX(), edge.getZ()))
+                    || isEndDirection(surface, direction, spans)) {
                 continue;
             }
-            if (isEndDirection(surface, direction, spans)) {
+            Ground ground = groundBelow(edge, world, existingRoadPosition, groundCache);
+            if (!ground.solid() || existingRoadPosition.test(ground.position())) {
                 continue;
             }
-            boolean wallGate = true;
-            for (int offset = 0;
-                    offset <= MINIMUM_EXPOSED_HEIGHT;
-                    offset++) {
-                BlockPos position = new BlockPos(
-                        neighbor.x(),
-                        surface.getY() + offset,
-                        neighbor.z()
-                );
-                if (existingRoadPosition.test(position)
-                        || world.hasBlockEntity(position)) {
-                    wallGate = false;
+            for (int y = edge.getY() - 1; y > ground.position().getY(); y--) {
+                BlockPos position = edge.atY(y);
+                if (existingRoadPosition.test(position) || world.hasBlockEntity(position)) {
                     break;
                 }
-                BlockState state = world.blockState(position);
-                if (!state.getFluidState().isEmpty()) {
-                    wallGate = false;
-                    break;
-                }
-                if (state.isAir()
-                        || isVegetation(state)
-                        || !isSolidTerrain(state)) {
-                    wallGate = false;
-                    break;
+                if (!put(targets, surfacePositions, position, materials.retainingWall(), maximumAffectedBlocks)) {
+                    return false;
                 }
             }
+        }
+        return true;
+    }
+
+    private static boolean hasCutTerrain(
+            BlockPos base, int height, PlacementBlockWorld world,
+            Predicate<BlockPos> existingRoadPosition
+    ) {
+        for (int offset = 0; offset < height; offset++) {
+            BlockPos position = base.above(offset);
+            if (existingRoadPosition.test(position) || world.hasBlockEntity(position)
+                    || !isSolidTerrain(world.blockState(position))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean addCutWalls(
+            Map<BlockPos, PlannedBlock> targets,
+            Set<BlockPos> surfacePositions,
+            Map<BlockPos, Boolean> walls,
+            Set<BlockPos> basicWalls,
+            PlacementBlockWorld world,
+            Predicate<BlockPos> existingRoadPosition,
+            int maximumAffectedBlocks
+    ) {
+        for (var wall : walls.entrySet()) {
             boolean solidRun = true;
-            for (int offset = 0; offset < CUT_WALL_HEIGHT; offset++) {
-                BlockPos position = new BlockPos(
-                        neighbor.x(),
-                        surface.getY() + offset,
-                        neighbor.z()
-                );
+            int height = basicWalls.contains(wall.getKey()) && wall.getValue()
+                    ? world.maximumBuildHeight() - wall.getKey().getY() : CUT_WALL_HEIGHT;
+            for (int offset = 0; offset < height; offset++) {
+                BlockPos position = wall.getKey().above(offset);
                 if (existingRoadPosition.test(position)
                         || world.hasBlockEntity(position)) {
                     break;
@@ -1021,6 +1126,9 @@ public final class RoadStructurePlanner {
                     break;
                 }
                 if (state.isAir()) {
+                    if (basicWalls.contains(wall.getKey())) {
+                        break;
+                    }
                     solidRun = false;
                     continue;
                 }
@@ -1040,7 +1148,7 @@ public final class RoadStructurePlanner {
                 if (!solidRun || !isSolidTerrain(state)) {
                     break;
                 }
-                if (wallGate && !put(
+                if (wall.getValue() && !put(
                         targets,
                         surfacePositions,
                         position,
@@ -1054,8 +1162,87 @@ public final class RoadStructurePlanner {
         return true;
     }
 
-    private static boolean requiresDeck(Ground ground, int verticalGap, boolean roadBelow) {
-        return roadBelow || ground.fluidEncountered() || verticalGap > MAXIMUM_SOLID_BASE_HEIGHT;
+    private static Map<BlockPos, RoadStructureProfile.Location> structureLocations(
+            BlockPlacementPlan surface, List<StructureSpan> spans, RoadStructureProfile profile
+    ) {
+        if (spans.stream().allMatch(span -> span.structure().type() == RoadStructureSettings.Type.LEGACY)) {
+            return Map.of();
+        }
+        Map<BlockPos, RoadStructureProfile.Location> locations = new HashMap<>();
+        for (PlannedBlock block : surface.blocks()) {
+            if (!block.targetState().isAir()) {
+                var location = profile.location(block.position());
+                if (location != null) {
+                    locations.put(block.position(), location);
+                }
+            }
+        }
+        return locations;
+    }
+
+    private BlockState solidBaseMaterial(StructureSpan span, BlockPos position) {
+        for (RoadSurfaceBand band : span.surfaceBands()) {
+            if (band.role() == RoadSurfaceRole.PAVEMENT) {
+                var palette = band.blockSet();
+                var block = BuiltInRegistries.BLOCK.get(
+                        palette.get(Math.floorMod(position.hashCode(), palette.size())));
+                BlockState state = RoadBlockStateFactory.solid(block);
+                if (state.blocksMotion() && state.getFluidState().isEmpty() && !state.hasBlockEntity()) {
+                    return state;
+                }
+            }
+        }
+        return materials.reinforcedBase();
+    }
+
+    private static Map<BlockPos, Support> supportProfile(
+            BlockPlacementPlan surface, RoadStructureProfile profile,
+            Map<BlockPos, RoadStructureProfile.Location> locations, PlacementBlockWorld world,
+            Predicate<BlockPos> existingRoadPosition, Map<GroundKey, Ground> groundCache
+    ) {
+        Map<BlockPos, Support> supports = new HashMap<>();
+        for (PlannedBlock block : surface.blocks()) {
+            if (!block.targetState().isAir()) {
+                BlockPos position = block.position();
+                Ground ground = groundBelow(position, world, existingRoadPosition, groundCache);
+                int gap = position.getY() - ground.position().getY();
+                boolean roadBelow = ground.solid() && gap > AT_GRADE_ROAD_GAP
+                        && existingRoadPosition.test(ground.position());
+                // The chosen structure can require a deck at a specific rasterized column.
+                boolean interruptedFoundation = gap > AT_GRADE_ROAD_GAP && (!ground.solid() || roadBelow);
+                var location = locations.get(position);
+                var type = location == null ? RoadStructureSettings.Type.LEGACY : location.settings().type();
+                Support support = switch (type) {
+                    case AUTOMATIC -> throw new IllegalArgumentException("resolve the road type before planning blocks");
+                    case LEGACY -> roadBelow || ground.fluidEncountered() || gap > MAXIMUM_SOLID_BASE_HEIGHT
+                            ? Support.DECK
+                            : gap > MAXIMUM_TERRAIN_FILL_HEIGHT ? Support.SOLID_BASE : Support.EMBANKMENT;
+                    case BASIC, TUNNEL -> interruptedFoundation ? Support.DECK : Support.EMBANKMENT;
+                    case VIADUCT -> Support.DECK;
+                    case SOLID_BASE -> interruptedFoundation ? Support.DECK : Support.SOLID_BASE;
+                };
+                supports.put(position, support);
+            }
+        }
+        profile.mergeShortRuns(supports, (position, replacement) -> {
+            var location = locations.get(position);
+            if (location != null && location.settings().type() != RoadStructureSettings.Type.LEGACY) {
+                return false;
+            }
+            Ground ground = groundBelow(position, world, existingRoadPosition, groundCache);
+            int gap = position.getY() - ground.position().getY();
+            if (replacement == Support.DECK) {
+                return gap > DECK_THICKNESS;
+            }
+            return ground.solid() && !ground.fluidEncountered()
+                    && !existingRoadPosition.test(ground.position())
+                    && gap <= MAXIMUM_SOLID_BASE_HEIGHT + MAXIMUM_TERRAIN_FILL_HEIGHT;
+        });
+        return supports;
+    }
+
+    private enum Support {
+        EMBANKMENT, SOLID_BASE, DECK
     }
 
     private boolean addPillars(
@@ -1063,12 +1250,17 @@ public final class RoadStructurePlanner {
             Set<BlockPos> surfacePositions,
             ReferenceGeometry geometry,
             int roadWidth,
+            boolean viaduct,
             PlacementBlockWorld world,
             Predicate<BlockPos> existingRoadPosition,
             Set<HorizontalColumn> footprint,
+            Set<BlockPos> deckSurfaces,
             Map<GroundKey, Ground> groundCache,
             int maximumAffectedBlocks
     ) {
+        if (deckSurfaces.isEmpty()) {
+            return true;
+        }
         int diameter = roadWidth >= 15 ? 3 : roadWidth >= 7 ? 2 : 1;
         boolean paired = roadWidth >= PAIRED_PIER_MINIMUM_ROAD_WIDTH;
         double pairedOffset = roadWidth * 0.2;
@@ -1132,8 +1324,13 @@ public final class RoadStructurePlanner {
                         groundCache
                 );
                 int verticalGap = surfaceY - centerGround.position().getY();
-                boolean active = centerGround.solid()
-                        && (centerGround.fluidEncountered()
+                BlockPos pierSurface = new BlockPos(centerX, surfaceY, centerZ);
+                boolean hasDeck = deckSurfaces.contains(pierSurface)
+                        || deckSurfaces.contains(pierSurface.above())
+                        || deckSurfaces.contains(pierSurface.below());
+                boolean active = hasDeck && centerGround.solid()
+                        && (viaduct && verticalGap > DECK_THICKNESS + 1
+                        || centerGround.fluidEncountered()
                         || verticalGap > MAXIMUM_SOLID_BASE_HEIGHT)
                         && !existingRoadPosition.test(
                                 centerGround.position()
@@ -1401,7 +1598,7 @@ public final class RoadStructurePlanner {
         return true;
     }
 
-    private static Ground groundBelow(
+    static Ground groundBelow(
             BlockPos surface,
             PlacementBlockWorld world,
             Predicate<BlockPos> existingRoadPosition,
@@ -1428,10 +1625,12 @@ public final class RoadStructurePlanner {
                     && state.getFluidState().isEmpty()) {
                 // The ledger also owns excavated AIR. It must neither become a
                 // foundation nor make us ignore a lower road during rebuilding.
-                boolean ownDeck = existingRoadPosition.test(surface)
+                boolean ownSupport = existingRoadPosition.test(surface)
                         && !world.blockState(surface).isAir()
-                        && surface.getY() - y <= DECK_THICKNESS;
-                if (ownDeck || state.is(Blocks.DIRT)) continue;
+                        && (surface.getY() - y <= DECK_THICKNESS
+                        || world instanceof MaterializationRebuildWorld materialized
+                        && materialized.sharesRoadMaterialization(surface, position));
+                if (ownSupport || state.is(Blocks.DIRT)) continue;
                 Ground ground = new Ground(position, true, fluidEncountered);
                 cache.put(key, ground);
                 return ground;
@@ -1586,8 +1785,29 @@ public final class RoadStructurePlanner {
             ReferenceGeometry geometry,
             int roadWidth,
             List<RoadSurfaceBand> surfaceBands,
-            boolean sunkenRoad
+            RoadStructureSettings structure,
+            RoadId roadId
     ) {
+        public static StructureSpan forSegment(RoadSegment segment) {
+            var preset = segment.presetSnapshot();
+            return new StructureSpan(segment.referenceGeometry(), preset.surfaceBlockWidth(),
+                    preset.surfaceBands(), preset.structure(), segment.roadId());
+        }
+
+        public StructureSpan(ReferenceGeometry geometry, int roadWidth, List<RoadSurfaceBand> surfaceBands,
+                boolean sunkenRoad) {
+            this(geometry, roadWidth, surfaceBands, sunkenRoad, null);
+        }
+
+        public StructureSpan(ReferenceGeometry geometry, int roadWidth, List<RoadSurfaceBand> surfaceBands,
+                boolean sunkenRoad, RoadId roadId) {
+            this(geometry, roadWidth, surfaceBands, RoadStructureSettings.legacy(sunkenRoad), roadId);
+        }
+
+        public boolean sunkenRoad() {
+            return structure.sunkenRoad();
+        }
+
         public StructureSpan(ReferenceGeometry geometry, int roadWidth, List<RoadSurfaceBand> surfaceBands) {
             this(geometry, roadWidth, surfaceBands, false);
         }
@@ -1597,6 +1817,7 @@ public final class RoadStructurePlanner {
         }
 
         public StructureSpan {
+            Objects.requireNonNull(structure, "structure");
             surfaceBands = List.copyOf(Objects.requireNonNull(surfaceBands, "surfaceBands"));
             if (!surfaceBands.isEmpty()
                     && surfaceBands.stream().mapToInt(RoadSurfaceBand::width).sum() != roadWidth) {
@@ -1623,10 +1844,10 @@ public final class RoadStructurePlanner {
     private record EmbankmentCandidate(int topY, int clearanceY) {
     }
 
-    private record GroundKey(int x, int surfaceY, int z) {
+    record GroundKey(int x, int surfaceY, int z) {
     }
 
-    private record Ground(
+    record Ground(
             BlockPos position,
             boolean solid,
             boolean fluidEncountered

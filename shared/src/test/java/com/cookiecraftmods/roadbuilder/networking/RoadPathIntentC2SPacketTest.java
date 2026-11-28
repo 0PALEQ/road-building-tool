@@ -5,6 +5,7 @@ import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
 import com.cookiecraftmods.roadbuilder.geometry.MultiCurveGeometry;
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.geometry.RoundaboutGeometry;
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
@@ -26,6 +27,26 @@ class RoadPathIntentC2SPacketTest {
             MinecraftIds.id("minecraft", "overworld");
     private static final ResourceLocation PRESET =
             MinecraftIds.id("roadbuilder", "two_way");
+
+    @Test
+    void placementAndReplacementTransmitExplicitStructureAndQuaySide() {
+        var settings = new RoadStructureSettings(RoadStructureSettings.Type.BASIC, true,
+                RoadStructureSettings.QuaySide.LEFT);
+        var path = RoadPathIntentC2SPacket.current(REQUEST_ID, DIMENSION, PRESET, 1,
+                RoadPathIntentC2SPacket.PathType.STRAIGHT,
+                List.of(new RoadPoint(0, 64, 0), new RoadPoint(30, 64, 0))).withStructure(settings);
+        var replace = SegmentReplaceIntentC2SPacket.current(
+                REQUEST_ID, DIMENSION, REQUEST_ID, 0L, PRESET, 1).withStructure(settings);
+        FriendlyByteBuf buffer = PacketByteBufs.create();
+        try {
+            path.write(buffer);
+            assertEquals(path, RoadPathIntentC2SPacket.TYPE.read(buffer));
+            replace.write(buffer);
+            assertEquals(replace, SegmentReplaceIntentC2SPacket.TYPE.read(buffer));
+        } finally {
+            buffer.release();
+        }
+    }
 
     @Test
     void sunkenModeSurvivesParallelOffsetAndWireRoundTrip() {

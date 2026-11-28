@@ -312,9 +312,10 @@ public final class LaneConnectorEditEndpoint {
             return null;
         }
         var previous = ledger.operation(RoadMaterializationOwner.node(nodeId));
+        var snapshot = graph.snapshot();
         var planningWorld = new MaterializationRebuildWorld(
-                world, ledger, previous.map(operation -> List.of(operation.id())).orElse(List.of()));
-        List<RoadSegment> incident = graph.snapshot().segments().values().stream()
+                world, ledger, previous.map(operation -> List.of(operation.id())).orElse(List.of()), snapshot);
+        List<RoadSegment> incident = snapshot.segments().values().stream()
                 .filter(segment -> segment.startNodeId().equals(nodeId)
                         || segment.endNodeId().equals(nodeId))
                 .toList();

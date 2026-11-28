@@ -17,7 +17,8 @@ final class RoadServerPolicyPacketCodec {
                         buffer.readVarInt(),
                         buffer.readVarInt(),
                         buffer.readVarInt(),
-                        buffer.readDouble()
+                        buffer.readDouble(),
+                        buffer.readVarInt()
                 ),
                 buffer.readVarInt(),
                 buffer.readVarInt(),
@@ -34,6 +35,7 @@ final class RoadServerPolicyPacketCodec {
         buffer.writeVarInt(limits.maximumTouchedChunks());
         buffer.writeVarInt(limits.maximumPlanningCandidates());
         buffer.writeDouble(limits.maximumGrade());
+        buffer.writeVarInt(limits.minimumRoadTypeLength());
         buffer.writeVarInt(policy.transitionsPerTick());
         buffer.writeVarInt(policy.forceRestorePermissionLevel());
         buffer.writeEnum(policy.trafficHandedness());

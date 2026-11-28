@@ -23,6 +23,7 @@ import com.cookiecraftmods.roadbuilder.placement.PlacementOwnershipLedger;
 import com.cookiecraftmods.roadbuilder.placement.PlacementOperation;
 import com.cookiecraftmods.roadbuilder.placement.PlacementOperationId;
 import com.cookiecraftmods.roadbuilder.placement.IncrementalPlacementJobService;
+import com.cookiecraftmods.roadbuilder.placement.MaterializationRebuildWorld;
 import com.cookiecraftmods.roadbuilder.placement.OperationMaterializationRepartition;
 import com.cookiecraftmods.roadbuilder.placement.PlacementRemovalResult;
 import com.cookiecraftmods.roadbuilder.placement.PlacementRemovalService;
@@ -134,11 +135,12 @@ public final class StraightRoadPlacementEndpoint {
 
         ResolvedStraightRoadPlan planned = ((StraightRoadPlanningResult.Success) planningResult)
                 .roadPlan();
+        var existingNetwork = graph.snapshot();
         PreparedRoadNetworkMutation graphMutation;
         try {
             graphMutation = graph.prepareRoadNetwork(
                 new com.cookiecraftmods.roadbuilder.placement.RoadOverpassPlanner().adjust(
-                        planned.geometry(), planned.preset().surfaceBlockWidth(), graph.snapshot().segments().values(),
+                        planned.geometry(), planned.preset().surfaceBlockWidth(), existingNetwork.segments().values(),
                         com.cookiecraftmods.roadbuilder.placement.RoadCurveValidation.minimumRadius(
                                 planned.preset().surfaceBlockWidth(),planned.preset().classification().roadClass())),
                 planned.presetId(),
@@ -152,8 +154,9 @@ public final class StraightRoadPlacementEndpoint {
         ServerLevelPlacementBlockWorld world = new ServerLevelPlacementBlockWorld(
                 player.serverLevel()
         );
-        graphMutation = graph.withTunnelPortals(graphMutation, world,
-                position -> ledger.isMaterializedRoadPosition(position, world));
+        var classificationWorld = new MaterializationRebuildWorld(world, ledger, List.of(), existingNetwork);
+        graphMutation = graph.withTunnelPortals(graphMutation, classificationWorld,
+                classificationWorld::isMaterializedRoadPosition);
         if (graphMutation.allUpsertedSegments().stream().anyMatch(segment ->
                 segment.referenceGeometry().length() < com.cookiecraftmods.roadbuilder.network.RoadSegment.MINIMUM_BUILD_LENGTH)) {
             RoadBuilder.LOGGER.warn("Rejected straight-road mutation containing a fragment shorter than {} blocks: {}",
@@ -168,7 +171,7 @@ public final class StraightRoadPlacementEndpoint {
         var plannedRoads = materializer.planRoadsForJunctions(
                 dimension,
                 graphMutation,
-                world,
+                classificationWorld,
                 ledger,
                 limits
         );
@@ -185,7 +188,7 @@ public final class StraightRoadPlacementEndpoint {
                     planned,
                     graphMutation,
                     player.serverLevel().dimension(),
-                    world,
+                    classificationWorld,
                     graph,
                     ledger,
                     plannedRoads.protectedPositions()
@@ -379,17 +382,16 @@ public final class StraightRoadPlacementEndpoint {
             ResolvedStraightRoadPlan planned,
             PreparedRoadNetworkMutation mutation,
             ResourceKey<Level> dimension,
-            ServerLevelPlacementBlockWorld world,
+            MaterializationRebuildWorld world,
             RoadGraph graph,
             PlacementOwnershipLedger ledger,
             Set<BlockPos> proposedRoadPositions
     ) {
-        com.cookiecraftmods.roadbuilder.placement.PlacementBlockWorld planningWorld = world;
-        if (mutation.rebuildsExistingGeometry()) planningWorld = new com.cookiecraftmods.roadbuilder.placement.MaterializationRebuildWorld(
-                world,ledger,RoadMaterializationPlanner.replacedOperations(mutation,dimension,ledger,limits));
-        java.util.function.Predicate<BlockPos> existingRoad = planningWorld instanceof com.cookiecraftmods.roadbuilder.placement.MaterializationRebuildWorld rebuild
-                ? rebuild::isMaterializedRoadPosition
-                : position -> ledger.isMaterializedRoadPosition(position, world);
+        var removed = mutation.rebuildsExistingGeometry()
+                ? RoadMaterializationPlanner.replacedOperations(mutation, dimension, ledger, limits)
+                : List.<PlacementOperationId>of();
+        var planningWorld = new MaterializationRebuildWorld(world, ledger, removed);
+        java.util.function.Predicate<BlockPos> existingRoad = planningWorld::isMaterializedRoadPosition;
 
         StraightRoadIntersectionMaterializer materializer =
                 new StraightRoadIntersectionMaterializer();
@@ -454,14 +456,20 @@ public final class StraightRoadPlacementEndpoint {
                 );
             }
             BlockPlacementPlan decoratedSurface = surface.plan();
+            if (incident.stream().anyMatch(segment -> segment.presetSnapshot().structure().type()
+                    == com.cookiecraftmods.roadbuilder.network.RoadStructureSettings.Type.TUNNEL)) {
+                BlockPlanResult completed = new RoadTransitionPlanPreparer().complete(decoratedSurface, node, incident,
+                        planningWorld, position -> existingRoad.test(position)
+                                || proposedRoadPositions.contains(position), limits);
+                if (!(completed instanceof BlockPlanResult.Success success)) {
+                    throw new IntersectionPlanningFailure(((BlockPlanResult.Failure) completed).code());
+                }
+                plans.put(node.id(), success.plan());
+                continue;
+            }
             List<RoadStructurePlanner.StructureSpan> structureSpans = incident
                     .stream()
-                    .map(segment -> new RoadStructurePlanner.StructureSpan(
-                            segment.referenceGeometry(),
-                            segment.presetSnapshot().surfaceBlockWidth(),
-                            segment.presetSnapshot().surfaceBands(),
-                            segment.presetSnapshot().sunkenRoad()
-                    ))
+                    .map(RoadStructurePlanner.StructureSpan::forSegment)
                     .toList();
             decoratedSurface = structurePlanner.prepareStructureSurface(
                     decoratedSurface, structureSpans, planningWorld,

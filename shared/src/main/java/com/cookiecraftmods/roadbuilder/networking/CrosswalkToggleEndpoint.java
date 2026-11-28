@@ -283,7 +283,7 @@ public final class CrosswalkToggleEndpoint {
     ) {
         var previous = ledger.operation(RoadMaterializationOwner.node(node.id()));
         var planningWorld = new MaterializationRebuildWorld(
-                world, ledger, previous.map(operation -> List.of(operation.id())).orElse(List.of()));
+                world, ledger, previous.map(operation -> List.of(operation.id())).orElse(List.of()), graph.snapshot());
         if (incident.size() == 1) {
             RoadSegment segment = incident.get(0);
             ApproachKey key = ApproachKey.at(segment, node.id());

@@ -1,5 +1,6 @@
 package com.cookiecraftmods.roadbuilder.networking;
 
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
 
 import com.cookiecraftmods.roadbuilder.geometry.CubicBezierGeometry;
@@ -27,7 +28,7 @@ public record RoadPathIntentC2SPacket(
         PathType pathType,
         List<RoadPoint> points,
         double parallelOffset,
-        boolean sunkenRoad
+        RoadStructureSettings structure
 ) implements RoadPacket {
     public static final int MAXIMUM_POINTS = 64;
     public static final double MAXIMUM_CONTROL_POLYGON_LENGTH = 8_192.0;
@@ -36,12 +37,13 @@ public record RoadPathIntentC2SPacket(
             RoadPacketType.create(
                     MinecraftIds.id(
                             "roadbuilder",
-                            "road_path_intent_v3"
+                            "road_path_intent_v4"
                     ),
                     RoadPathIntentC2SPacket::new
             );
 
     public RoadPathIntentC2SPacket {
+        Objects.requireNonNull(structure, "structure");
         PacketValidation.requireProtocolVersion(protocolVersion);
         Objects.requireNonNull(requestId, "requestId");
         PacketValidation.requireBoundedId(dimensionId, "dimensionId");
@@ -95,13 +97,28 @@ public record RoadPathIntentC2SPacket(
     }
 
     public RoadPathIntentC2SPacket withSunkenRoad(boolean enabled) {
+        return withStructure(structure.withSunkenRoad(enabled));
+    }
+
+    public RoadPathIntentC2SPacket(int protocolVersion, UUID requestId, ResourceLocation dimensionId,
+            ResourceLocation presetId, int expectedPresetRevision, long expectedGraphRevision,
+            PathType pathType, List<RoadPoint> points, double parallelOffset, boolean sunkenRoad) {
+        this(protocolVersion, requestId, dimensionId, presetId, expectedPresetRevision,
+                expectedGraphRevision, pathType, points, parallelOffset, RoadStructureSettings.legacy(sunkenRoad));
+    }
+
+    public boolean sunkenRoad() {
+        return structure.sunkenRoad();
+    }
+
+    public RoadPathIntentC2SPacket withStructure(RoadStructureSettings settings) {
         return new RoadPathIntentC2SPacket(protocolVersion, requestId, dimensionId, presetId,
-                expectedPresetRevision, expectedGraphRevision, pathType, points, parallelOffset, enabled);
+                expectedPresetRevision, expectedGraphRevision, pathType, points, parallelOffset, settings);
     }
 
     public RoadPathIntentC2SPacket withParallelOffset(double offset) {
         return new RoadPathIntentC2SPacket(protocolVersion, requestId, dimensionId, presetId,
-                expectedPresetRevision, expectedGraphRevision, pathType, points, offset, sunkenRoad);
+                expectedPresetRevision, expectedGraphRevision, pathType, points, offset, structure);
     }
 
     public RoadPathIntentC2SPacket(FriendlyByteBuf buffer) {
@@ -189,7 +206,7 @@ public record RoadPathIntentC2SPacket(
             buffer.writeDouble(point.z());
         }
         buffer.writeDouble(parallelOffset);
-        buffer.writeBoolean(sunkenRoad);
+        buffer.writeByte(structure.serializedId());
     }
 
     @Override
@@ -208,7 +225,7 @@ public record RoadPathIntentC2SPacket(
                 fields.pathType,
                 fields.points,
                 fields.parallelOffset,
-                fields.sunkenRoad
+                fields.structure
         );
     }
 
@@ -240,7 +257,7 @@ public record RoadPathIntentC2SPacket(
             points.add(point);
         }
         double offset = buffer.readDouble();
-        boolean sunkenRoad = buffer.readBoolean();
+        RoadStructureSettings structure = RoadStructureSettings.fromSerializedId(buffer.readUnsignedByte());
         PacketValidation.requireFullyRead(buffer, "road path intent");
         return new WireFields(
                 protocol,
@@ -252,7 +269,7 @@ public record RoadPathIntentC2SPacket(
                 type,
                 List.copyOf(points),
                 offset,
-                sunkenRoad
+                structure
         );
     }
 
@@ -354,7 +371,7 @@ public record RoadPathIntentC2SPacket(
             PathType pathType,
             List<RoadPoint> points,
             double parallelOffset,
-            boolean sunkenRoad
+            RoadStructureSettings structure
     ) {
     }
 }

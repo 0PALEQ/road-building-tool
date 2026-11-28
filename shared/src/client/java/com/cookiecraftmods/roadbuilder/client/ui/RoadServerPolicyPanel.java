@@ -6,10 +6,12 @@ import com.cookiecraftmods.roadbuilder.networking.RoadServerPolicyRequestC2SPack
 import com.cookiecraftmods.roadbuilder.networking.RoadServerPolicyResultS2CPacket;
 import com.cookiecraftmods.roadbuilder.placement.ConstructionLimits;
 import com.cookiecraftmods.roadbuilder.preset.TrafficHandedness;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
@@ -20,17 +22,17 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static com.cookiecraftmods.roadbuilder.client.ui.UIStyle.*;
 
-public final class RoadServerPolicyScreen extends RoadBuilderScreen {
+final class RoadServerPolicyPanel {
     private static final String KEY = "screen.roadbuilder.settings.server_policy.";
     private static final int PADDING = 8;
     private static final int GAP = 4;
     private static final int REQUEST_TIMEOUT_TICKS = 200;
 
-    private final Screen parent;
-    private final ClientPacketListener connection;
+    private ClientPacketListener connection;
     private final EnumMap<NumberField, String> values = new EnumMap<>(NumberField.class);
     private final EnumMap<NumberField, EditBox> inputs = new EnumMap<>(NumberField.class);
     private final List<Row> rows = new ArrayList<>();
@@ -45,85 +47,91 @@ public final class RoadServerPolicyScreen extends RoadBuilderScreen {
     private boolean invalidDraft;
     private Component status = Component.empty();
     private boolean error;
-    private UiRectangle panel;
-    private UiRectangle body;
+    private Font font;
+    private UiRectangle fields;
     private RoadTextButton reloadButton;
     private RoadTextButton saveButton;
     private RoadTextButton trafficButton;
     private RoadTextButton currentTab;
 
-    RoadServerPolicyScreen(Screen parent, ClientPacketListener connection) {
-        super(text("title"));
-        this.parent = parent;
-        this.connection = connection;
-    }
-
-    @Override
-    protected void init() {
-        if (!opened) {
+    void open(ClientPacketListener currentConnection) {
+        if (!opened || connection != currentConnection) {
+            resetConnection(currentConnection);
             opened = true;
             reload();
         }
-        rebuildControls();
     }
 
-    private void rebuildControls() {
+    boolean needsRebuild() {
+        return rebuildPending;
+    }
+
+    RoadTextButton selectedTab() {
+        return currentTab;
+    }
+
+    void addControls(UiRectangle body, int footerY, Font font, Consumer<AbstractWidget> addWidget,
+                     Runnable back, Runnable openImport) {
         rebuildPending = false;
-        setFocused(null);
-        clearWidgets();
+        this.font = font;
         rows.clear();
         inputs.clear();
         trafficButton = null;
 
-        int panelWidth = Math.min(380, Math.max(1, width - PADDING * 2));
-        int panelHeight = Math.min(238, Math.max(1, height - PADDING * 2));
-        panel = new UiRectangle((width - panelWidth) / 2, (height - panelHeight) / 2, panelWidth, panelHeight);
-        int left = panel.x() + PADDING;
-        int contentWidth = Math.max(1, panelWidth - PADDING * 2);
-        int right = left + contentWidth;
-        int tabY = panel.y() + 41;
+        int left = body.x() + PADDING;
+        int contentWidth = Math.max(1, body.width() - PADDING * 2);
+        int tabY = body.y() + GAP;
         int tabWidth = Math.max(1, (contentWidth - GAP) / 2);
-        addTab(Page.CONSTRUCTION, new UiRectangle(left, tabY, tabWidth, 20));
-        addTab(Page.GENERAL, new UiRectangle(left + tabWidth + GAP, tabY,
-                Math.max(1, contentWidth - tabWidth - GAP), 20));
-        body = new UiRectangle(left, tabY + 24, contentWidth, Math.max(1, panelHeight - 113));
+        addTab(addWidget, Page.CONSTRUCTION, new UiRectangle(left, tabY, tabWidth, 18));
+        addTab(addWidget, Page.GENERAL, new UiRectangle(left + tabWidth + GAP, tabY,
+                Math.max(1, contentWidth - tabWidth - GAP), 18));
+        fields = new UiRectangle(body.x(), tabY + 18 + GAP, body.width(),
+                Math.max(1, body.bottom() - tabY - 18 - GAP));
 
         if (configured != null) {
             if (page == Page.CONSTRUCTION) {
-                addNumber(NumberField.DISTANCE);
-                addNumber(NumberField.AFFECTED_BLOCKS);
-                addNumber(NumberField.TOUCHED_CHUNKS);
-                addNumber(NumberField.PLANNING_CANDIDATES);
-                addNumber(NumberField.GRADE);
+                addNumber(addWidget, NumberField.DISTANCE);
+                addNumber(addWidget, NumberField.AFFECTED_BLOCKS);
+                addNumber(addWidget, NumberField.TOUCHED_CHUNKS);
+                addNumber(addWidget, NumberField.PLANNING_CANDIDATES);
+                addNumber(addWidget, NumberField.GRADE);
+                addNumber(addWidget, NumberField.MINIMUM_TYPE_LENGTH);
             } else {
-                addNumber(NumberField.TRANSITIONS);
-                trafficButton = addRenderableWidget(new RoadTextButton(
-                        row("traffic_handedness", false), trafficLabel(), RoadTextButton.Style.NORMAL, button -> {
+                addNumber(addWidget, NumberField.TRANSITIONS);
+                trafficButton = new RoadTextButton(
+                        row(text("traffic_handedness"), false), trafficLabel(), RoadTextButton.Style.NORMAL, button -> {
                             trafficSide = trafficSide == TrafficHandedness.RHT ? TrafficHandedness.LHT : TrafficHandedness.RHT;
                             button.setMessage(trafficLabel());
                             draftChanged();
-                        }));
-                addReadOnly("force_restore_permission_level",
+                        });
+                addWidget.accept(trafficButton);
+                addReadOnly(addWidget, "force_restore_permission_level",
                         Component.literal(Integer.toString(configured.forceRestorePermissionLevel())));
-                addReadOnly("durable_journal_required", configured.durableJournalRequired()
+                addReadOnly(addWidget, "durable_journal_required", configured.durableJournalRequired()
                         ? CommonComponents.OPTION_ON : CommonComponents.OPTION_OFF);
             }
         }
 
-        int buttonY = panel.bottom() - 26;
-        int buttonWidth = Math.min(108, Math.max(1, (contentWidth - GAP * 2) / 3));
-        reloadButton = addButton(new UiRectangle(left, buttonY, buttonWidth, 20),
+        if (page == Page.GENERAL) {
+            addButton(addWidget, row(text("road_packs"), false), text("open_import"),
+                    RoadTextButton.Style.NORMAL, openImport);
+        }
+
+        int buttonWidth = Math.min(108, Math.max(1, (body.width() - GAP * 2) / 3));
+        int right = body.right();
+        reloadButton = addButton(addWidget, new UiRectangle(body.x(), footerY, buttonWidth, 20),
                 text("reload"), RoadTextButton.Style.NORMAL, this::reload);
         reloadButton.setTooltip(Tooltip.create(text("reload_hint")));
-        addButton(new UiRectangle(right - buttonWidth * 2 - GAP, buttonY, buttonWidth, 20),
-                CommonComponents.GUI_BACK, RoadTextButton.Style.NORMAL, this::onClose);
-        saveButton = addButton(new UiRectangle(right - buttonWidth, buttonY, buttonWidth, 20),
+        addButton(addWidget, new UiRectangle(right - buttonWidth * 2 - GAP, footerY, buttonWidth, 20),
+                CommonComponents.GUI_BACK, RoadTextButton.Style.NORMAL, back);
+        saveButton = addButton(addWidget, new UiRectangle(right - buttonWidth, footerY, buttonWidth, 20),
                 text("save"), RoadTextButton.Style.PRIMARY, this::save);
+        saveButton.setTooltip(Tooltip.create(text("restart_hint")));
         refreshButtons();
     }
 
-    private void addTab(Page target, UiRectangle bounds) {
-        RoadTextButton button = addButton(bounds, text(target.name().toLowerCase(Locale.ROOT)),
+    private void addTab(Consumer<AbstractWidget> addWidget, Page target, UiRectangle bounds) {
+        RoadTextButton button = addButton(addWidget, bounds, text(target.name().toLowerCase(Locale.ROOT)),
                 page == target ? RoadTextButton.Style.SELECTED : RoadTextButton.Style.NORMAL, () -> {
                     if (page != target) {
                         page = target;
@@ -135,25 +143,27 @@ public final class RoadServerPolicyScreen extends RoadBuilderScreen {
         }
     }
 
-    private RoadTextButton addButton(UiRectangle bounds, Component label,
+    private RoadTextButton addButton(Consumer<AbstractWidget> addWidget, UiRectangle bounds, Component label,
                                      RoadTextButton.Style style, Runnable action) {
-        return addRenderableWidget(new RoadTextButton(bounds, label, style, action));
+        RoadTextButton button = new RoadTextButton(bounds, label, style, action);
+        addWidget.accept(button);
+        return button;
     }
 
-    private UiRectangle row(String key, boolean inactive) {
-        int rowCount = page == Page.CONSTRUCTION ? 5 : 4;
-        int step = Math.min(25, Math.max(1, (body.height() - PADDING) / rowCount));
+    private UiRectangle row(Component label, boolean inactive) {
+        int rowCount = page == Page.CONSTRUCTION ? 6 : configured == null ? 1 : 5;
+        int step = Math.min(25, Math.max(1, (fields.height() - GAP) / rowCount));
         int height = Math.max(1, Math.min(20, step - 2));
-        int y = body.y() + (body.height() - rowCount * step) / 2
+        int y = fields.y() + (fields.height() - rowCount * step) / 2
                 + rows.size() * step + (step - height) / 2;
-        int width = Math.max(1, Math.min(132, (body.width() - PADDING * 2) * 2 / 5));
-        UiRectangle control = new UiRectangle(body.right() - PADDING - width, y, width, height);
-        rows.add(new Row(text(key + (inactive ? ".inactive" : "")), control, inactive));
+        int width = Math.max(1, Math.min(132, (fields.width() - PADDING * 2) * 2 / 5));
+        UiRectangle control = new UiRectangle(fields.right() - PADDING - width, y, width, height);
+        rows.add(new Row(label, control, inactive));
         return control;
     }
 
-    private void addNumber(NumberField field) {
-        UiRectangle bounds = row(field.key, false);
+    private void addNumber(Consumer<AbstractWidget> addWidget, NumberField field) {
+        UiRectangle bounds = row(text(field.key), false);
         EditBox input = new EditBox(font, bounds.x(), bounds.y(), bounds.width(), bounds.height(), text(field.key));
         input.setMaxLength(32);
         input.setTextColor(TEXT_PRIMARY);
@@ -163,12 +173,16 @@ public final class RoadServerPolicyScreen extends RoadBuilderScreen {
             values.put(field, value);
             draftChanged();
         });
-        inputs.put(field, addRenderableWidget(input));
+        inputs.put(field, input);
+        addWidget.accept(input);
     }
 
-    private void addReadOnly(String key, Component value) {
-        RoadTextButton button = addButton(row(key, true), value, RoadTextButton.Style.NORMAL, () -> {});
+    private void addReadOnly(Consumer<AbstractWidget> addWidget, String key, Component value) {
+        Component label = text(key + ".inactive");
+        RoadTextButton button = addButton(addWidget, row(label, true),
+                value, RoadTextButton.Style.NORMAL, () -> {});
         button.active = false;
+        button.setTooltip(Tooltip.create(label));
     }
 
     private Component trafficLabel() {
@@ -183,6 +197,7 @@ public final class RoadServerPolicyScreen extends RoadBuilderScreen {
         values.put(NumberField.TOUCHED_CHUNKS, Integer.toString(limits.maximumTouchedChunks()));
         values.put(NumberField.PLANNING_CANDIDATES, Integer.toString(limits.maximumPlanningCandidates()));
         values.put(NumberField.GRADE, formatDecimal(limits.maximumGrade()));
+        values.put(NumberField.MINIMUM_TYPE_LENGTH, Integer.toString(limits.minimumRoadTypeLength()));
         values.put(NumberField.TRANSITIONS, Integer.toString(policy.transitionsPerTick()));
         trafficSide = policy.trafficHandedness();
         stale = false;
@@ -219,7 +234,7 @@ public final class RoadServerPolicyScreen extends RoadBuilderScreen {
                 configured.schemaVersion(),
                 new ConstructionLimits(number(NumberField.DISTANCE), (int) number(NumberField.AFFECTED_BLOCKS),
                         (int) number(NumberField.TOUCHED_CHUNKS), (int) number(NumberField.PLANNING_CANDIDATES),
-                        number(NumberField.GRADE)),
+                        number(NumberField.GRADE), (int) number(NumberField.MINIMUM_TYPE_LENGTH)),
                 (int) number(NumberField.TRANSITIONS), configured.forceRestorePermissionLevel(),
                 trafficSide, configured.durableJournalRequired()
         );
@@ -236,7 +251,7 @@ public final class RoadServerPolicyScreen extends RoadBuilderScreen {
         if (saveButton == null) {
             return;
         }
-        boolean ready = connection != null && connection == minecraft.getConnection() && pending == null;
+        boolean ready = connection != null && connection == Minecraft.getInstance().getConnection() && pending == null;
         RoadBuilderServerPolicy draft = draft();
         invalidDraft = configured != null && draft == null;
         reloadButton.active = ready;
@@ -265,7 +280,7 @@ public final class RoadServerPolicyScreen extends RoadBuilderScreen {
         if (pending != null) {
             return;
         }
-        if (connection == null || connection != minecraft.getConnection()
+        if (connection == null || connection != Minecraft.getInstance().getConnection()
                 || !RoadBuilderClientNetworking.sendServerPolicyRequest(packet)) {
             showStatus("unavailable", true);
         } else {
@@ -276,13 +291,10 @@ public final class RoadServerPolicyScreen extends RoadBuilderScreen {
         refreshButtons();
     }
 
-    @Override
-    public void tick() {
-        if (connection != minecraft.getConnection() && (configured != null || pending != null)) {
-            pending = null;
-            configured = null;
-            showStatus("unavailable", true);
-            rebuildPending = true;
+    void tick(ClientPacketListener currentConnection) {
+        if (opened && connection != currentConnection) {
+            resetConnection(currentConnection);
+            opened = false;
         }
         if (pending != null) {
             var result = RoadBuilderClientNetworking.takeServerPolicyResult(pending);
@@ -296,11 +308,16 @@ public final class RoadServerPolicyScreen extends RoadBuilderScreen {
                 refreshButtons();
             }
         }
-        if (rebuildPending) {
-            rebuildControls();
-            setFocused(currentTab);
-        }
-        inputs.values().forEach(RoadServerPolicyScreen::tickEditBox);
+        inputs.values().forEach(RoadBuilderScreen::tickEditBox);
+    }
+
+    private void resetConnection(ClientPacketListener currentConnection) {
+        connection = currentConnection;
+        pending = null;
+        configured = null;
+        stale = false;
+        showStatus("unavailable", true);
+        rebuildPending = true;
     }
 
     private void receive(RoadServerPolicyResultS2CPacket result) {
@@ -328,15 +345,7 @@ public final class RoadServerPolicyScreen extends RoadBuilderScreen {
         this.error = error;
     }
 
-    @Override
-    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        renderRoadBackground(graphics);
-        graphics.fill(panel.x(), panel.y(), panel.right(), panel.bottom(), BACKGROUND_FRAME);
-        graphics.renderOutline(panel.x(), panel.y(), panel.width(), panel.height(), BORDER_FRAME);
-        graphics.drawString(font, title, body.x(), panel.y() + 9, TEXT_PRIMARY, false);
-        drawLines(graphics, text("restart_hint"), body.x(), panel.y() + 22, body.width(), 2, TEXT_SECONDARY);
-        graphics.fill(body.x(), body.y(), body.right(), body.bottom(), BACKGROUND_PANEL);
-        graphics.renderOutline(body.x(), body.y(), body.width(), body.height(), BORDER_PANEL);
+    void render(GuiGraphics graphics, UiRectangle body, int statusY) {
         int x = body.x() + PADDING;
         for (Row row : rows) {
             UiRectangle control = row.control();
@@ -348,10 +357,15 @@ public final class RoadServerPolicyScreen extends RoadBuilderScreen {
                         row.inactive() ? TEXT_SECONDARY : TEXT_PRIMARY, false);
             }
         }
-        boolean showInvalid = invalidDraft && status.getString().isEmpty();
-        drawLines(graphics, showInvalid ? text("invalid") : status,
-                body.x(), panel.bottom() - 45, body.width(), 2, error || showInvalid ? TEXT_ERROR : TEXT_PRIMARY);
-        super.render(graphics, mouseX, mouseY, partialTick);
+        if (status.getString().isEmpty()) {
+            drawLines(graphics, text(invalidDraft ? "invalid" : "restart_hint"),
+                    body.x(), statusY, body.width(), 2, invalidDraft ? TEXT_ERROR : TEXT_SECONDARY);
+        } else {
+            drawLines(graphics, status, body.x(), statusY, body.width(), 2, error ? TEXT_ERROR : TEXT_PRIMARY);
+        }
+    }
+
+    void renderFieldOutlines(GuiGraphics graphics) {
         inputs.forEach((field, input) -> {
             if (Double.isNaN(number(field))) {
                 graphics.renderOutline(input.getX(), input.getY(), input.getWidth(), input.getHeight(), TEXT_ERROR);
@@ -364,16 +378,6 @@ public final class RoadServerPolicyScreen extends RoadBuilderScreen {
         for (int i = 0; i < Math.min(lines.size(), maximum); i++) {
             graphics.drawString(font, lines.get(i), x, y + i * font.lineHeight, color, false);
         }
-    }
-
-    @Override
-    public boolean isPauseScreen() {
-        return false;
-    }
-
-    @Override
-    public void onClose() {
-        minecraft.setScreen(parent);
     }
 
     private static Component text(String suffix, Object... arguments) {
@@ -391,6 +395,8 @@ public final class RoadServerPolicyScreen extends RoadBuilderScreen {
         TOUCHED_CHUNKS("maximum_touched_chunks", 1, ConstructionLimits.MAXIMUM_CONFIGURABLE_TOUCHED_CHUNKS, true),
         PLANNING_CANDIDATES("maximum_planning_candidates", 1, ConstructionLimits.MAXIMUM_CONFIGURABLE_PLANNING_CANDIDATES, true),
         GRADE("maximum_grade", 0, ConstructionLimits.MAXIMUM_CONFIGURABLE_GRADE, false),
+        MINIMUM_TYPE_LENGTH("minimum_road_type_length", ConstructionLimits.MINIMUM_CONFIGURABLE_ROAD_TYPE_LENGTH,
+                Integer.MAX_VALUE, true),
         TRANSITIONS("transitions_per_tick", 1, RoadBuilderServerPolicy.MAXIMUM_TRANSITIONS_PER_TICK, true);
 
         private final String key;
@@ -409,6 +415,7 @@ public final class RoadServerPolicyScreen extends RoadBuilderScreen {
             return switch (this) {
                 case DISTANCE -> text("distance_hint", formatDecimal(maximum));
                 case GRADE -> text("grade_hint");
+                case MINIMUM_TYPE_LENGTH -> text("minimum_road_type_length_hint");
                 default -> text("integer_hint", formatDecimal(maximum));
             };
         }

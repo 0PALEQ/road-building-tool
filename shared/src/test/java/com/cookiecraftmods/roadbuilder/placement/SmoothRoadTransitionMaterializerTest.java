@@ -137,6 +137,42 @@ class SmoothRoadTransitionMaterializerTest {
     }
 
     @Test
+    void widthTransitionUsesTheRoadPavementAndOneSurfacePerColumn() {
+        var nodeId = RoadNodeId.create();
+        var start = new RoadPoint(0.5, 64, 0.5);
+        var node = new RoadNode(nodeId, start);
+        var pavement = MinecraftIds.id("minecraft", "stone");
+        var wide = segment(new RoadPoint(-35.5, 64, 0.5), start,
+                RoadNodeId.create(), nodeId, preset(17, 1, pavement));
+        var narrow = segment(start, new RoadPoint(38.5, 72, 0.5),
+                nodeId, RoadNodeId.create(), preset(13, 1, pavement));
+
+        var plan = assertInstanceOf(BlockPlanResult.Success.class,
+                new SmoothRoadTransitionMaterializer().plan(Level.OVERWORLD, node,
+                        List.of(wide, narrow), 10_000, 100_000)).plan();
+        assertTrue(plan.blocks().stream().anyMatch(block -> block.targetState().is(Blocks.STONE)));
+        assertFalse(plan.blocks().stream().anyMatch(block -> block.targetState().is(Blocks.GRAY_CONCRETE)));
+        assertEquals(plan.affectedBlockCount(), plan.positions().stream()
+                .map(position -> position.atY(0)).distinct().count());
+    }
+
+    @Test
+    void widthTransitionDoesNotDipBelowTwoLevelEndCaps() {
+        var nodeId = RoadNodeId.create();
+        var start = new RoadPoint(0.5, 64, 0.5);
+        var node = new RoadNode(nodeId, start);
+        var wide = segment(new RoadPoint(-24.5, 69, 0.5), start,
+                RoadNodeId.create(), nodeId, preset(17, 1));
+        var narrow = segment(start, new RoadPoint(25.5, 64, 2.5),
+                nodeId, RoadNodeId.create(), preset(13, 1));
+        var geometry = SmoothRoadTransitionMaterializer.transitionGeometry(node, narrow, wide, 12);
+
+        for (int index = 0; index <= 20; index++) {
+            assertEquals(64, geometry.sample(geometry.length() * (index / 20.0)).position().y(), 1.0e-8);
+        }
+    }
+
+    @Test
     void tapersAConnectedNarrowRoadIntoTheWiderCrossSection() {
         RoadNodeId nodeId = new RoadNodeId(UUID.randomUUID());
         RoadNode node = new RoadNode(nodeId, new RoadPoint(0.5, 64.0, 0.5));
@@ -261,6 +297,10 @@ class SmoothRoadTransitionMaterializerTest {
     }
 
     private static RoadPreset preset(int width, int sidewalkWidth) {
+        return preset(width, sidewalkWidth, MinecraftIds.id("minecraft", "gray_concrete"));
+    }
+
+    private static RoadPreset preset(int width, int sidewalkWidth, ResourceLocation pavement) {
         int pavementWidth = width - sidewalkWidth * 2;
         return new RoadPreset(
                 RoadPreset.CURRENT_SCHEMA_VERSION,
@@ -282,7 +322,7 @@ class SmoothRoadTransitionMaterializerTest {
                         new RoadSurfaceBand(
                                 RoadSurfaceRole.PAVEMENT,
                                 pavementWidth,
-                                MinecraftIds.id("minecraft", "gray_concrete")
+                                pavement
                         ),
                         new RoadSurfaceBand(
                                 RoadSurfaceRole.SIDEWALK,

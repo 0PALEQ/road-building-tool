@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class RoadBuilderServerNetworking {
     private static final RoadBuilderServerPolicy SERVER_POLICY =
             RoadBuilderServerPolicyLoader.load();
+    private static volatile int minimumRoadTypeLength = SERVER_POLICY.constructionLimits().minimumRoadTypeLength();
     private static final PlayerRequestSessionState REQUEST_SESSIONS =
             new PlayerRequestSessionState();
     private static final ConstructionAuthorizer CONSTRUCTION_AUTHORIZER =
@@ -96,6 +97,10 @@ public final class RoadBuilderServerNetworking {
             new IncrementalPlacementJobService();
 
     private RoadBuilderServerNetworking() {
+    }
+
+    static void applyRoadTypeLength(RoadBuilderServerPolicy policy) {
+        minimumRoadTypeLength = policy.constructionLimits().minimumRoadTypeLength();
     }
 
     public static void register() {
@@ -1033,7 +1038,8 @@ public final class RoadBuilderServerNetworking {
                     player,
                     savedData.ledger(),
                     networkData.graph(),
-                    jobData
+                    jobData,
+                    minimumRoadTypeLength
             );
         } catch (RuntimeException exception) {
             RoadBuilder.LOGGER.error(
@@ -1078,7 +1084,8 @@ public final class RoadBuilderServerNetworking {
                     packet,
                     player,
                     savedData.ledger(),
-                    networkData.graph()
+                    networkData.graph(),
+                    minimumRoadTypeLength
             );
         } catch (RuntimeException exception) {
             RoadBuilder.LOGGER.error(

@@ -1,12 +1,12 @@
 package com.cookiecraftmods.roadbuilder.client.tool;
 
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
 import com.cookiecraftmods.roadbuilder.client.RoadBuilderClient;
 
 import com.cookiecraftmods.roadbuilder.client.mode.RoadBuilderModeExitReason;
 import com.cookiecraftmods.roadbuilder.client.networking.RoadBuilderClientNetworking;
 import com.cookiecraftmods.roadbuilder.client.ui.RoadBuilderSettingsScreen;
-import com.cookiecraftmods.roadbuilder.client.ui.RoadServerPolicyScreen;
 import com.cookiecraftmods.roadbuilder.client.ui.RoadBuilderToolbarLayout;
 import com.cookiecraftmods.roadbuilder.client.ui.RoadBuilderToolbarPresetWindow;
 import com.cookiecraftmods.roadbuilder.client.ui.RoadBuilderToolGroup;
@@ -48,7 +48,6 @@ import com.cookiecraftmods.roadbuilder.networking.SegmentReplaceIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.SegmentDirectionInvertIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.CrosswalkToggleIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.LaneConnectorEditC2SPacket;
-import com.cookiecraftmods.roadbuilder.networking.StraightRoadIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.RoadPathIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.placement.ConstructionJobAction;
 import com.cookiecraftmods.roadbuilder.placement.ConstructionJobPhase;
@@ -95,6 +94,9 @@ public final class StraightRoadToolController {
     private CursorTargetResult cursorResult = CursorTargetResult.failure(CursorTargetProblem.NO_WORLD);
     private CursorTarget startTarget;
     private boolean sunkenRoad;
+    private RoadStructureSettings.Type structureType = RoadStructureSettings.Type.AUTOMATIC;
+    private RoadStructureSettings.QuaySide quaySide = RoadStructureSettings.QuaySide.NONE;
+    private boolean preserveReplacementType = true;
     private boolean parallelEnabled;
     private int parallelOffset = 16;
     private RawRoadPreview parallelPreview;
@@ -328,7 +330,7 @@ public final class StraightRoadToolController {
 
     public void updatePointer(Minecraft client) {
         Objects.requireNonNull(client, "client");
-        if (client.screen instanceof RoadBuilderSettingsScreen || client.screen instanceof RoadServerPolicyScreen) {
+        if (client.screen instanceof RoadBuilderSettingsScreen) {
             return;
         }
         AuxiliaryLanePorts.Port previousPort = hoveredLanePort;
@@ -435,6 +437,47 @@ public final class StraightRoadToolController {
     }
 
     public boolean sunkenRoad() { return sunkenRoad; }
+
+    public RoadStructureSettings.Type structureType() {
+        return activeTool == RoadBuilderTool.REPLACE && preserveReplacementType
+                ? RoadStructureSettings.Type.LEGACY : structureType;
+    }
+
+    public RoadStructureSettings.QuaySide quaySide() {
+        return quaySide;
+    }
+
+    public boolean allowsTerrainOptions() {
+        return structureType() == RoadStructureSettings.Type.BASIC
+                || structureType() == RoadStructureSettings.Type.AUTOMATIC;
+    }
+
+    private RoadStructureSettings selectedStructure() {
+        boolean basic = allowsTerrainOptions();
+        return new RoadStructureSettings(structureType, basic && sunkenRoad,
+                basic ? quaySide : RoadStructureSettings.QuaySide.NONE);
+    }
+
+    private void cycleStructureType() {
+        if (activeTool == RoadBuilderTool.REPLACE) {
+            if (preserveReplacementType) {
+                preserveReplacementType = false;
+                structureType = RoadStructureSettings.Type.AUTOMATIC;
+                return;
+            }
+            if (structureType == RoadStructureSettings.Type.TUNNEL) {
+                preserveReplacementType = true;
+                return;
+            }
+        }
+        structureType = switch (structureType) {
+            case AUTOMATIC -> RoadStructureSettings.Type.BASIC;
+            case BASIC -> RoadStructureSettings.Type.VIADUCT;
+            case VIADUCT -> RoadStructureSettings.Type.SOLID_BASE;
+            case SOLID_BASE -> RoadStructureSettings.Type.TUNNEL;
+            case TUNNEL, LEGACY -> RoadStructureSettings.Type.AUTOMATIC;
+        };
+    }
 
     public boolean parallelEnabled() { return parallelEnabled; }
 
@@ -744,10 +787,7 @@ public final class StraightRoadToolController {
         if (parallelPreviewInvalid) {
             return Component.translatable("status.roadbuilder.parallel_invalid");
         }
-        boolean straight = activeTool == RoadBuilderTool.STRAIGHT_ROAD && !parallelEnabled && !sunkenRoad;
-        if (straight
-                ? !RoadBuilderClientNetworking.canSendStraightRoadIntent()
-                : !RoadBuilderClientNetworking.canSendRoadPathIntent()) {
+        if (!RoadBuilderClientNetworking.canSendRoadPathIntent()) {
             return Component.translatable("status.roadbuilder.server_unsupported");
         }
         if (startTarget == null) {
@@ -884,9 +924,29 @@ public final class StraightRoadToolController {
             }
         }
         if (selectedGroup == RoadBuilderToolGroup.ROADS) {
-            if (layout.sunkenRoadButton().contains(guiX, guiY)) {
+            if (layout.structureTypeButton().contains(guiX, guiY)) {
                 if (pendingPlacementRequestId == null && !placementJob.isActive()) {
+                    cycleStructureType();
+                    rebuildPreview(client);
+                }
+                return;
+            }
+            if (layout.sunkenRoadButton().contains(guiX, guiY)) {
+                if (allowsTerrainOptions()
+                        && pendingPlacementRequestId == null && !placementJob.isActive()) {
                     sunkenRoad = !sunkenRoad;
+                    rebuildPreview(client);
+                }
+                return;
+            }
+            if (layout.quaySideButton().contains(guiX, guiY)) {
+                if (allowsTerrainOptions()
+                        && pendingPlacementRequestId == null && !placementJob.isActive()) {
+                    quaySide = switch (quaySide) {
+                        case NONE -> RoadStructureSettings.QuaySide.LEFT;
+                        case LEFT -> RoadStructureSettings.QuaySide.RIGHT;
+                        case RIGHT -> RoadStructureSettings.QuaySide.NONE;
+                    };
                     rebuildPreview(client);
                 }
                 return;
@@ -1101,10 +1161,7 @@ public final class StraightRoadToolController {
                 || placementJob.isActive()) {
             return;
         }
-        boolean straight = activeTool == RoadBuilderTool.STRAIGHT_ROAD && !parallelEnabled && !sunkenRoad;
-        if (straight
-                ? !RoadBuilderClientNetworking.canSendStraightRoadIntent()
-                : !RoadBuilderClientNetworking.canSendRoadPathIntent()) {
+        if (!RoadBuilderClientNetworking.canSendRoadPathIntent()) {
             showTransient(
                     client,
                     Component.translatable("message.roadbuilder.server_unsupported")
@@ -1128,39 +1185,11 @@ public final class StraightRoadToolController {
                 .roadGraph(client.level.dimension())
                 .map(RoadGraphSnapshot::revision)
                 .orElse(-1L);
-        boolean sent;
-        if (straight) {
-            RoadPoint start = previewGeometry.start();
-            RoadPoint end = previewGeometry.end();
-            sent = RoadBuilderClientNetworking.sendStraightRoadIntent(
-                    StraightRoadIntentC2SPacket.current(
-                            requestId,
-                            dimensionId,
-                            presetId,
-                            presetRevision,
-                            graphRevision,
-                            start.x(),
-                            start.y(),
-                            start.z(),
-                            end.x(),
-                            end.y(),
-                            end.z()
-                    )
-            );
-        } else {
-            RoadPathIntentC2SPacket packet =
-                    RoadPathIntentC2SPacket.current(
-                            requestId,
-                            dimensionId,
-                            presetId,
-                            presetRevision,
-                            graphRevision,
-                            pathType(),
-                            canonicalPathPoints()
-                    ).withParallelOffset(parallelEnabled ? parallelOffset : 0).withSunkenRoad(sunkenRoad);
-            sent = RoadBuilderClientNetworking.sendRoadPathIntent(packet);
-        }
-        if (!sent) {
+        RoadPathIntentC2SPacket packet = RoadPathIntentC2SPacket.current(
+                requestId, dimensionId, presetId, presetRevision, graphRevision, pathType(),
+                canonicalPathPoints()
+        ).withParallelOffset(parallelEnabled ? parallelOffset : 0).withStructure(selectedStructure());
+        if (!RoadBuilderClientNetworking.sendRoadPathIntent(packet)) {
             showTransient(client, Component.translatable("message.roadbuilder.server_unsupported"));
             return;
         }
@@ -2539,7 +2568,8 @@ public final class StraightRoadToolController {
                         graph.revision(),
                         preset.id(),
                         preset.revision()
-                ).withSunkenRoad(sunkenRoad))) {
+                ).withStructure(preserveReplacementType
+                        ? hoveredRemovalSegment.presetSnapshot().structure() : selectedStructure()))) {
             showTransient(
                     client,
                     Component.translatable("message.roadbuilder.server_unsupported")

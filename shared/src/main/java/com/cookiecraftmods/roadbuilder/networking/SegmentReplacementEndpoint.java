@@ -32,6 +32,7 @@ import com.cookiecraftmods.roadbuilder.placement.PositionChangeStack;
 import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationOwner;
 import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationPlanner;
 import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationResolver;
+import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationRepartitioner;
 import com.cookiecraftmods.roadbuilder.placement.ServerLevelPlacementBlockWorld;
 import com.cookiecraftmods.roadbuilder.placement.StackRemoval;
 import com.cookiecraftmods.roadbuilder.placement.StraightRoadIntersectionMaterializer;
@@ -76,6 +77,16 @@ public final class SegmentReplacementEndpoint {
             PlacementOwnershipLedger ledger,
             RoadGraph graph
     ) {
+        return handle(packet, player, ledger, graph, limits.minimumRoadTypeLength());
+    }
+
+    PlacementResultS2CPacket handle(
+            SegmentReplaceIntentC2SPacket packet,
+            ServerPlayer player,
+            PlacementOwnershipLedger ledger,
+            RoadGraph graph,
+            int minimumRoadTypeLength
+    ) {
         ConstructionValidationResult playerCheck = authorizer.validatePlayer(player);
         if (!playerCheck.isAllowed()) {
             return rejected(packet, PlacementResultCode.NOT_AUTHORIZED);
@@ -107,9 +118,6 @@ public final class SegmentReplacementEndpoint {
             return rejected(packet, PlacementResultCode.PERSISTENCE_INCOMPATIBLE);
         }
 
-        PreparedSegmentReplacement replacement = graph.prepareSegmentReplacement(
-                selected.id(), packet.presetId(), preset, packet.sunkenRoad()
-        );
         ServerLevelPlacementBlockWorld world =
                 new ServerLevelPlacementBlockWorld(player.serverLevel());
         List<PlacementOperationId> replacedIds = new ArrayList<>();
@@ -121,24 +129,35 @@ public final class SegmentReplacementEndpoint {
                     .ifPresent(replacedIds::add);
         }
         MaterializationRebuildWorld planningWorld = new MaterializationRebuildWorld(
-                world, ledger, replacedIds);
+                world, ledger, replacedIds, graph.snapshot());
+        PreparedSegmentReplacement replacement;
+        RoadGraph preparedGraph;
+        try {
+            replacement = graph.prepareSegmentReplacement(selected.id(), packet.presetId(), preset, packet.structure(),
+                    planningWorld, planningWorld::isMaterializedRoadPosition, minimumRoadTypeLength);
+            preparedGraph = graph.previewSegmentReplacement(replacement);
+        } catch (IllegalArgumentException | IllegalStateException invalid) {
+            return rejected(packet, PlacementResultCode.MUTATION_FAILED);
+        }
         BlockPlanResult roadResult = new RoadMaterializationPlanner().plan(
                 graph.dimension(),
-                List.of(replacement.replacement()),
+                replacement.replacements(),
                 planningWorld,
                 planningWorld::isMaterializedRoadPosition,
                 limits
         );
         if (!(roadResult instanceof BlockPlanResult.Success road)) {
-            return rejected(packet, PlacementResultCode.CONSTRUCTION_LIMIT_EXCEEDED);
+            PlacementResultCode code = ((BlockPlanResult.Failure) roadResult).code()
+                    == com.cookiecraftmods.roadbuilder.placement.BlockPlanFailureCode.EXCAVATION_OBSTRUCTED
+                    ? PlacementResultCode.WORLD_CONFLICT : PlacementResultCode.CONSTRUCTION_LIMIT_EXCEEDED;
+            return rejected(packet, code);
         }
         Map<RoadNodeId, BlockPlacementPlan> junctions;
         try {
             junctions = endpointJunctionPlans(
-                    graph,
-                    replacement.original(),
-                    replacement.replacement(),
-                    graph.snapshot().junctionDefinitions(),
+                    preparedGraph, replacement.affectedNodes(),
+                    preparedGraph.snapshot().segments().values(),
+                    preparedGraph.snapshot().junctionDefinitions(),
                     planningWorld
             );
         } catch (RuntimeException failure) {
@@ -157,6 +176,25 @@ public final class SegmentReplacementEndpoint {
             return rejected(packet, PlacementResultCode.NOT_AUTHORIZED);
         }
         PlacementOperationId overlayId = committer.nextOperationId();
+        List<MaterializationPartition> partitions;
+        try {
+            if (replacement.replacements().size() == 1) {
+                partitions = new ArrayList<>();
+                partitions.add(new MaterializationPartition(overlayId,
+                        RoadMaterializationOwner.segment(selected.id()), road.plan().positions()));
+                junctions.entrySet().stream().sorted(Map.Entry.comparingByKey())
+                        .forEach(entry -> partitions.add(new MaterializationPartition(PlacementOperationId.create(),
+                                RoadMaterializationOwner.node(entry.getKey()), entry.getValue().positions())));
+            } else {
+                var positions = newPlans.stream().flatMap(plan -> plan.positions().stream())
+                        .collect(java.util.stream.Collectors.toSet());
+                var footprintPlan = PlacementOperation.create(overlayId, graph.dimension(), positions);
+                partitions = new RoadMaterializationRepartitioner(limits)
+                        .prepare(footprintPlan, replacement.replacements(), graph.dimension(), junctions).partitions();
+            }
+        } catch (IllegalArgumentException | IllegalStateException invalid) {
+            return rejected(packet, PlacementResultCode.MUTATION_FAILED);
+        }
         PlacementCommitResult commit = committer.commitRestorationOverlay(
                 overlayId, overlay, world, ledger
         );
@@ -164,18 +202,6 @@ public final class SegmentReplacementEndpoint {
             return rejected(packet, PlacementResultCode.WORLD_CONFLICT);
         }
 
-        List<MaterializationPartition> partitions = new ArrayList<>();
-        partitions.add(new MaterializationPartition(
-                overlayId,
-                RoadMaterializationOwner.segment(selected.id()),
-                road.plan().positions()
-        ));
-        junctions.entrySet().stream().sorted(Map.Entry.comparingByKey())
-                .forEach(entry -> partitions.add(new MaterializationPartition(
-                        PlacementOperationId.create(),
-                        RoadMaterializationOwner.node(entry.getKey()),
-                        entry.getValue().positions()
-                )));
         try {
             ledger.publishMaterializationRebuild(replacedIds, overlayId, partitions);
             graph.applySegmentReplacement(replacement);
@@ -244,7 +270,7 @@ public final class SegmentReplacementEndpoint {
                     .ifPresent(replacedIds::add);
         }
         MaterializationRebuildWorld planningWorld = new MaterializationRebuildWorld(
-                world, ledger, replacedIds);
+                world, ledger, replacedIds, graph.snapshot());
         BlockPlanResult roadResult = new RoadMaterializationPlanner().plan(
                 graph.dimension(),
                 List.of(inversion.replacement()),
@@ -334,14 +360,21 @@ public final class SegmentReplacementEndpoint {
             Map<RoadNodeId, JunctionDefinition> definitions,
             MaterializationRebuildWorld world
     ) {
+        List<RoadSegment> segments = graph.snapshot().segments().values().stream()
+                .map(segment -> segment.id().equals(original.id()) ? replacement : segment)
+                .toList();
+        return endpointJunctionPlans(graph, List.of(replacement.startNodeId(), replacement.endNodeId()),
+                segments, definitions, world);
+    }
+
+    private Map<RoadNodeId, BlockPlacementPlan> endpointJunctionPlans(
+            RoadGraph graph, List<RoadNodeId> affectedNodes, Collection<RoadSegment> segments,
+            Map<RoadNodeId, JunctionDefinition> definitions, MaterializationRebuildWorld world
+    ) {
         LinkedHashMap<RoadNodeId, BlockPlacementPlan> result = new LinkedHashMap<>();
         RoadTransitionPlanPreparer transitionPreparer = new RoadTransitionPlanPreparer();
-        for (RoadNodeId nodeId : List.of(
-                replacement.startNodeId(),
-                replacement.endNodeId())) {
-            List<RoadSegment> incident = graph.snapshot().segments().values().stream()
-                    .map(segment -> segment.id().equals(original.id())
-                            ? replacement : segment)
+        for (RoadNodeId nodeId : affectedNodes) {
+            List<RoadSegment> incident = segments.stream()
                     .filter(segment -> segment.startNodeId().equals(nodeId)
                             || segment.endNodeId().equals(nodeId))
                     .toList();
@@ -349,6 +382,7 @@ public final class SegmentReplacementEndpoint {
             JunctionDefinition definition = definitions.getOrDefault(
                     nodeId, JunctionDefinition.automatic(nodeId));
             if (incident.size() == 1) {
+                RoadSegment replacement = incident.get(0);
                 var override = definition.approachOverrides().get(
                         com.cookiecraftmods.roadbuilder.network.ApproachKey.at(replacement, nodeId));
                 if (override != null && override.crosswalk()
@@ -417,7 +451,9 @@ public final class SegmentReplacementEndpoint {
                 throw new IllegalStateException("replacement junction surface failed");
             }
             BlockPlacementPlan combined = surfacePlan.plan();
-            if (incident.stream().anyMatch(segment -> segment.presetSnapshot().sunkenRoad())) {
+            if (incident.stream().anyMatch(segment -> segment.presetSnapshot().sunkenRoad()
+                    || segment.presetSnapshot().structure().type()
+                            != com.cookiecraftmods.roadbuilder.network.RoadStructureSettings.Type.LEGACY)) {
                 BlockPlanResult completed = transitionPreparer.complete(
                         combined, node, incident, world, world::isMaterializedRoadPosition, limits
                 );

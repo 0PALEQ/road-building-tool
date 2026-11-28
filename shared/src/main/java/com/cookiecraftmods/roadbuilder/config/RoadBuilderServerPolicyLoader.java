@@ -9,6 +9,7 @@ import net.fabricmc.loader.api.FabricLoader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
 
@@ -19,6 +20,7 @@ import static com.cookiecraftmods.roadbuilder.config.JsonConfigIO.number;
 
 public final class RoadBuilderServerPolicyLoader {
     public static final String FILE_NAME = "roadbuilder-server.json";
+    private static final String MINIMUM_ROAD_TYPE_LENGTH = "minimum_road_type_length";
     private static final Set<String> KEYS = Set.of(
             "schema_version",
             "maximum_distance",
@@ -104,7 +106,12 @@ public final class RoadBuilderServerPolicyLoader {
     }
 
     static RoadBuilderServerPolicy decode(JsonObject root) {
-        JsonConfigIO.requireExactKeys(root, KEYS);
+        boolean hasMinimumTypeLength = root.has(MINIMUM_ROAD_TYPE_LENGTH);
+        Set<String> expectedKeys = new HashSet<>(KEYS);
+        if (hasMinimumTypeLength) {
+            expectedKeys.add(MINIMUM_ROAD_TYPE_LENGTH);
+        }
+        JsonConfigIO.requireExactKeys(root, expectedKeys);
         return new RoadBuilderServerPolicy(
                 integer(root, "schema_version"),
                 new ConstructionLimits(
@@ -112,7 +119,9 @@ public final class RoadBuilderServerPolicyLoader {
                         integer(root, "maximum_affected_blocks"),
                         integer(root, "maximum_touched_chunks"),
                         integer(root, "maximum_planning_candidates"),
-                        number(root, "maximum_grade")
+                        number(root, "maximum_grade"),
+                        hasMinimumTypeLength ? integer(root, MINIMUM_ROAD_TYPE_LENGTH)
+                                : ConstructionLimits.DEFAULT_MINIMUM_ROAD_TYPE_LENGTH
                 ),
                 integer(root, "transitions_per_tick"),
                 integer(root, "force_restore_permission_level"),
@@ -151,6 +160,7 @@ public final class RoadBuilderServerPolicyLoader {
                 "maximum_grade",
                 policy.constructionLimits().maximumGrade()
         );
+        root.addProperty(MINIMUM_ROAD_TYPE_LENGTH, policy.constructionLimits().minimumRoadTypeLength());
         root.addProperty(
                 "transitions_per_tick",
                 policy.transitionsPerTick()

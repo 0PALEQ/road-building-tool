@@ -51,13 +51,10 @@ public final class RoadMaterializationPlanner {
             PlacementBlockWorld world, PlacementOwnershipLedger ledger, ConstructionLimits limits,
             boolean protectJunctionApproaches) {
         var replaced = replacedOperations(mutation, dimension, ledger, limits);
-        if (replaced.isEmpty()) {
-            return plan(dimension, mutation.placedSegments(), world,
-                    position -> ledger.isMaterializedRoadPosition(position, world), limits, protectJunctionApproaches);
-        }
-        var rebuilding = new MaterializationRebuildWorld(world, ledger, replaced);
-        return plan(dimension, mutation.materializedSegments(), rebuilding,
-                rebuilding::isMaterializedRoadPosition, limits, protectJunctionApproaches);
+        var planningWorld = new MaterializationRebuildWorld(world, ledger, replaced);
+        var segments = replaced.isEmpty() ? mutation.placedSegments() : mutation.materializedSegments();
+        return plan(dimension, segments, planningWorld,
+                planningWorld::isMaterializedRoadPosition, limits, protectJunctionApproaches);
     }
 
     public BlockPlanResult restoreReplacedFootprint(BlockPlacementPlan plan,
@@ -139,7 +136,8 @@ public final class RoadMaterializationPlanner {
             PlacementOwnershipLedger ledger,
             ConstructionLimits limits
     ) {
-        return plan(dimension, segments, world, position -> ledger.isMaterializedRoadPosition(position, world), limits);
+        var planningWorld = new MaterializationRebuildWorld(world, ledger, List.of());
+        return plan(dimension, segments, planningWorld, planningWorld::isMaterializedRoadPosition, limits);
     }
 
     public BlockPlanResult plan(
@@ -196,12 +194,7 @@ public final class RoadMaterializationPlanner {
         List<LayeredBlockPlan> materialLayers = new ArrayList<>();
         List<RoadStructurePlanner.StructureSpan> structureSpans = surfaces
                 .stream()
-                .map(surface -> new RoadStructurePlanner.StructureSpan(
-                        surface.segment().referenceGeometry(),
-                        surface.segment().presetSnapshot().surfaceBlockWidth(),
-                        surface.segment().presetSnapshot().surfaceBands(),
-                        surface.segment().presetSnapshot().sunkenRoad()
-                ))
+                .map(surface -> RoadStructurePlanner.StructureSpan.forSegment(surface.segment()))
                 .toList();
         mergedSurface = structurePlanner.prepareStructureSurface(
                 mergedSurface, structureSpans, world, existingRoadPosition);

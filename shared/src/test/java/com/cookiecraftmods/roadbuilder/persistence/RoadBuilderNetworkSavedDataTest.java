@@ -1,5 +1,6 @@
 package com.cookiecraftmods.roadbuilder.persistence;
 
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
 
 import com.cookiecraftmods.roadbuilder.geometry.CubicBezierGeometry;
@@ -123,6 +124,37 @@ class RoadBuilderNetworkSavedDataTest {
     @BeforeAll
     static void bootstrapMinecraft() {
         MinecraftBootstrap.bootstrap();
+    }
+
+    @Test
+    void oneRoadCanPersistDifferentTypesOnItsSegments() {
+        var data = RoadBuilderNetworkSavedData.create(Level.OVERWORLD);
+        var graph = data.graph();
+        var basic = new RoadStructureSettings(RoadStructureSettings.Type.BASIC, true,
+                RoadStructureSettings.QuaySide.RIGHT);
+        var viaduct = new RoadStructureSettings(RoadStructureSettings.Type.VIADUCT, false,
+                RoadStructureSettings.QuaySide.NONE);
+        var start = new RoadPoint(0.5, 70, 0.5);
+        var middle = new RoadPoint(30.5, 70, 0.5);
+        var end = new RoadPoint(60.5, 70, 0.5);
+        var first = graph.prepareRoadNetwork(new StraightGeometry(start, middle),
+                PRESET_ID, PRESET, TrafficHandedness.RHT, basic);
+        graph.applyNetworkMutation(first);
+        var second = graph.prepareRoadNetwork(new StraightGeometry(middle, end),
+                PRESET_ID, PRESET, TrafficHandedness.RHT, basic);
+        graph.applyNetworkMutation(second);
+        assertEquals(first.road().id(), second.road().id());
+
+        var firstId = first.placedSegments().get(0).id();
+        var secondId = second.placedSegments().get(0).id();
+        var replacement = graph.prepareSegmentReplacement(firstId, PRESET_ID, PRESET, viaduct);
+        graph.applySegmentReplacement(replacement);
+        assertEquals(1, graph.snapshot().roads().size());
+        assertEquals(basic, graph.segment(secondId).orElseThrow().presetSnapshot().structure());
+        assertEquals(viaduct, graph.segment(firstId).orElseThrow().presetSnapshot().structure());
+        var reloaded = RoadBuilderNetworkSavedData.load(Level.OVERWORLD, data.save(new CompoundTag()));
+        assertTrue(reloaded.isCompatible());
+        assertEquals(graph.snapshot(), reloaded.graph().snapshot());
     }
 
     @Test

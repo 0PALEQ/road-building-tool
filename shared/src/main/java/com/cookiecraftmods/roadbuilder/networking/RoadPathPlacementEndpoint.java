@@ -38,6 +38,7 @@ import com.cookiecraftmods.roadbuilder.placement.ServerLevelPlacementBlockWorld;
 import com.cookiecraftmods.roadbuilder.placement.StraightRoadIntersectionMaterializer;
 import com.cookiecraftmods.roadbuilder.placement.SmoothRoadTransitionMaterializer;
 import com.cookiecraftmods.roadbuilder.placement.RoadTransitionPlanPreparer;
+import com.cookiecraftmods.roadbuilder.placement.MaterializationRebuildWorld;
 import com.cookiecraftmods.roadbuilder.placement.OperationMaterializationRepartition;
 import com.cookiecraftmods.roadbuilder.persistence.RoadBuilderConstructionJobSavedData;
 import com.cookiecraftmods.roadbuilder.preset.TrafficHandedness;
@@ -91,6 +92,17 @@ public final class RoadPathPlacementEndpoint {
             RoadGraph graph,
             RoadBuilderConstructionJobSavedData jobs
     ) {
+        return handle(packet, player, ledger, graph, jobs, limits.minimumRoadTypeLength());
+    }
+
+    PlacementResultS2CPacket handle(
+            RoadPathIntentC2SPacket packet,
+            ServerPlayer player,
+            PlacementOwnershipLedger ledger,
+            RoadGraph graph,
+            RoadBuilderConstructionJobSavedData jobs,
+            int minimumRoadTypeLength
+    ) {
         Objects.requireNonNull(packet, "packet");
         Objects.requireNonNull(player, "player");
         Objects.requireNonNull(ledger, "ledger");
@@ -132,14 +144,15 @@ public final class RoadPathPlacementEndpoint {
         }
         ResolvedRoadPathPlan planned =
                 ((RoadPathPlanningResult.Success) result).roadPlan();
+        var existingNetwork = graph.snapshot();
         PreparedRoadNetworkMutation mutation;
         double minimumRadius=com.cookiecraftmods.roadbuilder.placement.RoadCurveValidation.minimumRadius(
                 planned.preset().surfaceBlockWidth(),planned.preset().classification().roadClass());
         try {
             if (packet.parallelOffset() == 0) {
                 mutation = graph.prepareRoadNetwork(new com.cookiecraftmods.roadbuilder.placement.RoadOverpassPlanner().adjust(
-                        planned.geometry(), planned.preset().surfaceBlockWidth(), graph.snapshot().segments().values(),minimumRadius), planned.presetId(),
-                        planned.preset(), trafficHandedness);
+                        planned.geometry(), planned.preset().surfaceBlockWidth(), existingNetwork.segments().values(),minimumRadius), planned.presetId(),
+                        planned.preset(), trafficHandedness, packet.structure());
             } else {
                 var parallel = com.cookiecraftmods.roadbuilder.geometry.ParallelRoadGeometry.create(
                         planned.geometry(), packet.parallelOffset());
@@ -150,10 +163,10 @@ public final class RoadPathPlacementEndpoint {
                 }
                 mutation = graph.prepareParallelRoadNetwork(
                         new com.cookiecraftmods.roadbuilder.placement.RoadOverpassPlanner().adjust(planned.geometry(),
-                                planned.preset().surfaceBlockWidth(), graph.snapshot().segments().values(),minimumRadius),
+                                planned.preset().surfaceBlockWidth(), existingNetwork.segments().values(),minimumRadius),
                         new com.cookiecraftmods.roadbuilder.placement.RoadOverpassPlanner().adjust(parallel,
-                                planned.preset().surfaceBlockWidth(), graph.snapshot().segments().values(),minimumRadius),
-                        planned.presetId(), planned.preset(), trafficHandedness);
+                                planned.preset().surfaceBlockWidth(), existingNetwork.segments().values(),minimumRadius),
+                        planned.presetId(), planned.preset(), trafficHandedness, packet.structure());
             }
         } catch (IllegalArgumentException invalid) {
             RoadBuilder.LOGGER.warn("Rejected road-path network geometry", invalid);
@@ -162,9 +175,14 @@ public final class RoadPathPlacementEndpoint {
 
         ServerLevelPlacementBlockWorld world =
                 new ServerLevelPlacementBlockWorld(player.serverLevel());
-        mutation = mutation.withSunkenRoad(packet.sunkenRoad());
-        mutation = graph.withTunnelPortals(mutation, world,
-                position -> ledger.isMaterializedRoadPosition(position, world));
+        var classificationWorld = new MaterializationRebuildWorld(world, ledger, List.of(), existingNetwork);
+        try {
+            mutation = graph.withPlannedStructures(mutation, classificationWorld,
+                    classificationWorld::isMaterializedRoadPosition, minimumRoadTypeLength);
+        } catch (IllegalArgumentException | IllegalStateException invalid) {
+            RoadBuilder.LOGGER.warn("Rejected road structure transitions", invalid);
+            return rejected(packet, PlacementResultCode.INVALID_GEOMETRY);
+        }
         if (mutation.allUpsertedSegments().stream().anyMatch(segment ->
                 segment.referenceGeometry().length() < com.cookiecraftmods.roadbuilder.network.RoadSegment.MINIMUM_BUILD_LENGTH)) {
             RoadBuilder.LOGGER.warn("Rejected road-path mutation containing a fragment shorter than {} blocks: {}",
@@ -179,7 +197,7 @@ public final class RoadPathPlacementEndpoint {
         var plannedRoads = materializer.planRoadsForJunctions(
                 dimension,
                 mutation,
-                world,
+                classificationWorld,
                 ledger,
                 limits
         );
@@ -194,7 +212,7 @@ public final class RoadPathPlacementEndpoint {
                     planned,
                     mutation,
                     dimension,
-                    world,
+                    classificationWorld,
                     graph,
                     ledger,
                     plannedRoads.protectedPositions()
@@ -381,17 +399,16 @@ public final class RoadPathPlacementEndpoint {
             ResolvedRoadPathPlan planned,
             PreparedRoadNetworkMutation mutation,
             ResourceKey<Level> dimension,
-            ServerLevelPlacementBlockWorld world,
+            MaterializationRebuildWorld world,
             RoadGraph graph,
             PlacementOwnershipLedger ledger,
             Set<BlockPos> proposedRoadPositions
     ) {
-        com.cookiecraftmods.roadbuilder.placement.PlacementBlockWorld planningWorld = world;
-        if (mutation.rebuildsExistingGeometry()) planningWorld = new com.cookiecraftmods.roadbuilder.placement.MaterializationRebuildWorld(
-                world,ledger,RoadMaterializationPlanner.replacedOperations(mutation,dimension,ledger,limits));
-        java.util.function.Predicate<BlockPos> existingRoad = planningWorld instanceof com.cookiecraftmods.roadbuilder.placement.MaterializationRebuildWorld rebuild
-                ? rebuild::isMaterializedRoadPosition
-                : position -> ledger.isMaterializedRoadPosition(position, world);
+        var removed = mutation.rebuildsExistingGeometry()
+                ? RoadMaterializationPlanner.replacedOperations(mutation, dimension, ledger, limits)
+                : List.<PlacementOperationId>of();
+        var planningWorld = new MaterializationRebuildWorld(world, ledger, removed);
+        java.util.function.Predicate<BlockPos> existingRoad = planningWorld::isMaterializedRoadPosition;
 
         StraightRoadIntersectionMaterializer materializer =
                 new StraightRoadIntersectionMaterializer();
@@ -456,14 +473,20 @@ public final class RoadPathPlacementEndpoint {
                 );
             }
             BlockPlacementPlan decoratedSurface = surfaceSuccess.plan();
+            if (incident.stream().anyMatch(segment -> segment.presetSnapshot().structure().type()
+                    == com.cookiecraftmods.roadbuilder.network.RoadStructureSettings.Type.TUNNEL)) {
+                BlockPlanResult completed = new RoadTransitionPlanPreparer().complete(decoratedSurface, node, incident,
+                        planningWorld, position -> existingRoad.test(position)
+                                || proposedRoadPositions.contains(position), limits);
+                if (!(completed instanceof BlockPlanResult.Success success)) {
+                    throw new JunctionPlanningFailure(((BlockPlanResult.Failure) completed).code());
+                }
+                plans.put(node.id(), success.plan());
+                continue;
+            }
             List<RoadStructurePlanner.StructureSpan> structureSpans = incident
                     .stream()
-                    .map(segment -> new RoadStructurePlanner.StructureSpan(
-                            segment.referenceGeometry(),
-                            segment.presetSnapshot().surfaceBlockWidth(),
-                            segment.presetSnapshot().surfaceBands(),
-                            segment.presetSnapshot().sunkenRoad()
-                    ))
+                    .map(RoadStructurePlanner.StructureSpan::forSegment)
                     .toList();
             decoratedSurface = structurePlanner.prepareStructureSurface(
                     decoratedSurface, structureSpans, planningWorld,

@@ -21,7 +21,7 @@ public record RoadPresetSnapshot(
         List<RoadSurfaceBand> surfaceBands,
         RoadClassification classification,
         RoadIntersectionStyle intersectionStyle,
-        boolean sunkenRoad
+        RoadStructureSettings structure
 ) {
     public RoadPresetSnapshot(
             int surfaceBlockWidth,
@@ -61,11 +61,27 @@ public record RoadPresetSnapshot(
     }
 
     public RoadPresetSnapshot withSunkenRoad(boolean enabled) {
+        return withStructure(structure.withSunkenRoad(enabled));
+    }
+
+    public RoadPresetSnapshot(int surfaceBlockWidth, ResourceLocation surfaceBlock,
+            List<LaneComponent> lanes, List<RoadSurfaceBand> surfaceBands,
+            RoadClassification classification, RoadIntersectionStyle intersectionStyle, boolean sunkenRoad) {
+        this(surfaceBlockWidth, surfaceBlock, lanes, surfaceBands, classification, intersectionStyle,
+                RoadStructureSettings.legacy(sunkenRoad));
+    }
+
+    public boolean sunkenRoad() {
+        return structure.sunkenRoad();
+    }
+
+    public RoadPresetSnapshot withStructure(RoadStructureSettings settings) {
         return new RoadPresetSnapshot(surfaceBlockWidth, surfaceBlock, lanes, surfaceBands,
-                classification, intersectionStyle, enabled);
+                classification, intersectionStyle, settings);
     }
 
     public RoadPresetSnapshot {
+        Objects.requireNonNull(structure, "structure");
         if (surfaceBlockWidth < 1
                 || surfaceBlockWidth > RoadPreset.MAXIMUM_SURFACE_BLOCK_WIDTH) {
             throw new IllegalArgumentException(

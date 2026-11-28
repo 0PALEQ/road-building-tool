@@ -1,0 +1,79 @@
+package com.cookiecraftmods.roadbuilder.network;
+
+import java.util.Objects;
+
+public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quaySide) {
+    public static final RoadStructureSettings LEGACY = legacy(false);
+    public static final RoadStructureSettings BASIC = new RoadStructureSettings(Type.BASIC, false, QuaySide.NONE);
+    public static final RoadStructureSettings AUTOMATIC = new RoadStructureSettings(Type.AUTOMATIC, false, QuaySide.NONE);
+
+    public RoadStructureSettings {
+        Objects.requireNonNull(type, "type");
+        Objects.requireNonNull(quaySide, "quaySide");
+        if (type != Type.BASIC && type != Type.AUTOMATIC && quaySide != QuaySide.NONE) {
+            throw new IllegalArgumentException("a quay wall requires a basic road");
+        }
+        if (sunkenRoad && type != Type.LEGACY && type != Type.BASIC && type != Type.AUTOMATIC) {
+            throw new IllegalArgumentException("an open cut requires a basic road");
+        }
+    }
+
+    public static RoadStructureSettings legacy(boolean sunkenRoad) {
+        return new RoadStructureSettings(Type.LEGACY, sunkenRoad, QuaySide.NONE);
+    }
+
+    public RoadStructureSettings withSunkenRoad(boolean enabled) {
+        return new RoadStructureSettings(type, enabled, quaySide);
+    }
+
+    public RoadStructureSettings reversed() {
+        return switch (quaySide) {
+            case NONE -> this;
+            case LEFT -> new RoadStructureSettings(type, sunkenRoad, QuaySide.RIGHT);
+            case RIGHT -> new RoadStructureSettings(type, sunkenRoad, QuaySide.LEFT);
+        };
+    }
+
+    public RoadStructureSettings resolve(Type selected) {
+        if (type != Type.AUTOMATIC || selected == Type.AUTOMATIC || selected == Type.LEGACY) {
+            throw new IllegalArgumentException("expected an automatic request and a concrete road type");
+        }
+        return selected == Type.BASIC
+                ? new RoadStructureSettings(selected, sunkenRoad, quaySide)
+                : new RoadStructureSettings(selected, false, QuaySide.NONE);
+    }
+
+    public int serializedId() {
+        // Keep the two values used by the former Sunken Road boolean readable.
+        return switch (type) {
+            case LEGACY -> sunkenRoad ? 1 : 0;
+            case BASIC -> 16 + quaySide.ordinal() * 2 + (sunkenRoad ? 1 : 0);
+            case VIADUCT -> 22;
+            case SOLID_BASE -> 23;
+            case TUNNEL -> 24;
+            case AUTOMATIC -> 32 + quaySide.ordinal() * 2 + (sunkenRoad ? 1 : 0);
+        };
+    }
+
+    public static RoadStructureSettings fromSerializedId(int id) {
+        return switch (id) {
+            case 0, 1 -> legacy(id == 1);
+            case 16, 17, 18, 19, 20, 21 ->
+                    new RoadStructureSettings(Type.BASIC, (id & 1) == 1, QuaySide.values()[(id - 16) / 2]);
+            case 22 -> new RoadStructureSettings(Type.VIADUCT, false, QuaySide.NONE);
+            case 23 -> new RoadStructureSettings(Type.SOLID_BASE, false, QuaySide.NONE);
+            case 24 -> new RoadStructureSettings(Type.TUNNEL, false, QuaySide.NONE);
+            case 32, 33, 34, 35, 36, 37 ->
+                    new RoadStructureSettings(Type.AUTOMATIC, (id & 1) == 1, QuaySide.values()[(id - 32) / 2]);
+            default -> throw new IllegalArgumentException("invalid road structure settings " + id);
+        };
+    }
+
+    public enum Type {
+        LEGACY, BASIC, VIADUCT, SOLID_BASE, TUNNEL, AUTOMATIC
+    }
+
+    public enum QuaySide {
+        NONE, LEFT, RIGHT
+    }
+}

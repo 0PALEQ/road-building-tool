@@ -41,6 +41,7 @@ class RoadBuilderServerPolicyLoaderTest {
         RoadBuilderServerPolicy loaded =
                 RoadBuilderServerPolicyLoader.load(path);
         assertEquals(256.0, loaded.constructionLimits().maximumDistance());
+        assertEquals(15, loaded.constructionLimits().minimumRoadTypeLength());
         assertEquals(512, loaded.transitionsPerTick());
         assertEquals(3, loaded.forceRestorePermissionLevel());
     }
@@ -65,7 +66,7 @@ class RoadBuilderServerPolicyLoaderTest {
     void editorUpdatesActiveValuesAndRejectsAStaleDraft() throws Exception {
         Path path = directory.resolve("server.json");
         RoadBuilderServerPolicy initial = RoadBuilderServerPolicyLoader.load(path);
-        ConstructionLimits limits = new ConstructionLimits(768.5, 90_000, 128, 300_000, 0.75);
+        ConstructionLimits limits = new ConstructionLimits(768.5, 90_000, 128, 300_000, 0.75, 24);
         RoadBuilderServerPolicy draft = new RoadBuilderServerPolicy(
                 initial.schemaVersion(), limits, 512, 4, TrafficHandedness.LHT, false);
 

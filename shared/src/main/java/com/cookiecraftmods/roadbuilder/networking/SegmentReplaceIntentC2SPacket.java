@@ -1,6 +1,7 @@
 package com.cookiecraftmods.roadbuilder.networking;
 
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
@@ -16,17 +17,18 @@ public record SegmentReplaceIntentC2SPacket(
         long expectedGraphRevision,
         ResourceLocation presetId,
         int expectedPresetRevision,
-        boolean sunkenRoad
+        RoadStructureSettings structure
 ) implements RoadPacket {
     public static final int CURRENT_PROTOCOL_VERSION = PacketValidation.PROTOCOL_VERSION;
     public static final int MAX_PAYLOAD_BYTES = 257;
     public static final RoadPacketType<SegmentReplaceIntentC2SPacket> TYPE =
             RoadPacketType.create(
-                    MinecraftIds.id("roadbuilder", "segment_replace_intent_v1"),
+                    MinecraftIds.id("roadbuilder", "segment_replace_intent_v2"),
                     SegmentReplaceIntentC2SPacket::new
             );
 
     public SegmentReplaceIntentC2SPacket {
+        Objects.requireNonNull(structure, "structure");
         PacketValidation.requireProtocolVersion(protocolVersion);
         Objects.requireNonNull(requestId, "requestId");
         PacketValidation.requireBoundedId(dimensionId, "dimensionId");
@@ -60,14 +62,29 @@ public record SegmentReplaceIntentC2SPacket(
                 expectedGraphRevision,
                 presetId,
                 expectedPresetRevision,
-                false
+                RoadStructureSettings.LEGACY
         );
     }
 
     public SegmentReplaceIntentC2SPacket withSunkenRoad(boolean enabled) {
+        return withStructure(structure.withSunkenRoad(enabled));
+    }
+
+    public SegmentReplaceIntentC2SPacket(int protocolVersion, UUID requestId, ResourceLocation dimensionId,
+            UUID segmentId, long expectedGraphRevision, ResourceLocation presetId, int expectedPresetRevision,
+            boolean sunkenRoad) {
+        this(protocolVersion, requestId, dimensionId, segmentId, expectedGraphRevision, presetId,
+                expectedPresetRevision, RoadStructureSettings.legacy(sunkenRoad));
+    }
+
+    public boolean sunkenRoad() {
+        return structure.sunkenRoad();
+    }
+
+    public SegmentReplaceIntentC2SPacket withStructure(RoadStructureSettings settings) {
         return new SegmentReplaceIntentC2SPacket(
                 protocolVersion, requestId, dimensionId, segmentId, expectedGraphRevision,
-                presetId, expectedPresetRevision, enabled
+                presetId, expectedPresetRevision, settings
         );
     }
 
@@ -80,9 +97,8 @@ public record SegmentReplaceIntentC2SPacket(
         buffer.writeVarLong(expectedGraphRevision);
         PacketValidation.writeBoundedId(buffer, presetId);
         buffer.writeVarInt(expectedPresetRevision);
-        // Keep the original payload when Sunken Road is disabled.
-        if (sunkenRoad) {
-            buffer.writeBoolean(true);
+        if (!structure.equals(RoadStructureSettings.LEGACY)) {
+            buffer.writeByte(structure.serializedId());
         }
     }
 
@@ -100,7 +116,7 @@ public record SegmentReplaceIntentC2SPacket(
                 fields.expectedGraphRevision,
                 fields.presetId,
                 fields.expectedPresetRevision,
-                fields.sunkenRoad
+                fields.structure
         );
     }
 
@@ -114,18 +130,10 @@ public record SegmentReplaceIntentC2SPacket(
                 buffer.readVarLong(),
                 PacketValidation.readBoundedId(buffer, "presetId"),
                 buffer.readVarInt(),
-                readSunkenRoad(buffer)
+                RoadStructureSettings.fromSerializedId(buffer.isReadable() ? buffer.readUnsignedByte() : 0)
         );
         PacketValidation.requireFullyRead(buffer, "segment replace intent");
         return result;
-    }
-
-    private static boolean readSunkenRoad(FriendlyByteBuf buffer) {
-        int flag = buffer.isReadable() ? buffer.readUnsignedByte() : 0;
-        if (flag > 1) {
-            throw new IllegalArgumentException("invalid Sunken Road flag");
-        }
-        return flag == 1;
     }
 
     private record WireFields(
@@ -136,6 +144,6 @@ public record SegmentReplaceIntentC2SPacket(
             long expectedGraphRevision,
             ResourceLocation presetId,
             int expectedPresetRevision,
-            boolean sunkenRoad
+            RoadStructureSettings structure
     ) { }
 }

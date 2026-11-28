@@ -1,5 +1,6 @@
 package com.cookiecraftmods.roadbuilder.placement;
 
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import com.cookiecraftmods.roadbuilder.geometry.PathSample;
 import com.cookiecraftmods.roadbuilder.geometry.ReferenceGeometry;
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
@@ -38,6 +39,13 @@ public final class RoadTunnelPlanner {
             Predicate<BlockPos> existingRoadPosition,
             int maximumAffectedBlocks
     ) {
+        return addTunnels(surfacePlan, segments, world, existingRoadPosition, maximumAffectedBlocks, true);
+    }
+
+    Result addTunnels(
+            BlockPlacementPlan surfacePlan, List<RoadSegment> segments, PlacementBlockWorld world,
+            Predicate<BlockPos> existingRoadPosition, int maximumAffectedBlocks, boolean detectLegacyTunnels
+    ) {
         Objects.requireNonNull(surfacePlan, "surfacePlan");
         segments = List.copyOf(Objects.requireNonNull(segments, "segments"));
         Objects.requireNonNull(world, "world");
@@ -52,12 +60,25 @@ public final class RoadTunnelPlanner {
         Map<BlockPos, PlannedBlock> targets = new LinkedHashMap<>();
         Set<BlockPos> surfacePositions = new HashSet<>(surfacePlan.positions());
         SurfaceIndex surfaceIndex = new SurfaceIndex(surfacePositions);
-        Set<BlockPos> tunnelSurfaces = detectTunnelSurfaces(
+        Set<BlockPos> tunnelSurfaces = detectLegacyTunnels ? detectTunnelSurfaces(
                 surfaceIndex,
                 segments,
                 world,
                 existingRoadPosition
-        );
+        ) : new HashSet<>();
+        if (segments.stream().anyMatch(segment ->
+                segment.presetSnapshot().structure().type() == RoadStructureSettings.Type.TUNNEL)) {
+            var profile = new RoadStructureProfile(segments.stream()
+                    .map(RoadStructurePlanner.StructureSpan::forSegment).toList());
+            for (PlannedBlock surface : surfacePlan.blocks()) {
+                if (!surface.targetState().isAir()) {
+                    var location = profile.location(surface.position());
+                    if (location != null && location.settings().type() == RoadStructureSettings.Type.TUNNEL) {
+                        tunnelSurfaces.add(surface.position());
+                    }
+                }
+            }
+        }
         Set<BlockPos> protectedRoof = new HashSet<>();
         for (PlannedBlock surface : surfacePlan.blocks()) {
             if (surface.targetState().isAir()
@@ -123,7 +144,7 @@ public final class RoadTunnelPlanner {
         // Sweep the lateral boundaries. A rasterized footprint also has steps and
         // end faces; extruding those faces creates columns across the portal.
         for (RoadSegment segment : segments) {
-            if (segment.presetSnapshot().sunkenRoad()) continue;
+            if (!allowsTunnel(segment, detectLegacyTunnels)) continue;
             ReferenceGeometry geometry = segment.referenceGeometry();
             double halfWidth = segment.presetSnapshot().surfaceBlockWidth() / 2.0;
             for (double distance = 0; distance <= geometry.length(); distance += 0.25) {
@@ -147,7 +168,7 @@ public final class RoadTunnelPlanner {
             }
         }
         for (RoadSegment segment : segments) {
-            if (segment.presetSnapshot().sunkenRoad()) continue;
+            if (!allowsTunnel(segment, detectLegacyTunnels)) continue;
             addMedianAndPillars(
                     targets,
                     tunnelSurfaces,
@@ -183,8 +204,9 @@ public final class RoadTunnelPlanner {
     ) {
         Set<BlockPos> detected = new HashSet<>();
         for (RoadSegment segment : segments) {
-            if (segment.presetSnapshot().sunkenRoad()) continue;
-            if (segment.referenceGeometry().length() < MINIMUM_SEGMENT_LENGTH) continue;
+            if (segment.presetSnapshot().structure().type() != RoadStructureSettings.Type.LEGACY
+                    || segment.presetSnapshot().sunkenRoad()
+                    || segment.referenceGeometry().length() < MINIMUM_SEGMENT_LENGTH) continue;
             Set<BlockPos> segmentSurfaces = new HashSet<>();
             double coveredLength = 0;
             double currentRun = 0;
@@ -219,6 +241,13 @@ public final class RoadTunnelPlanner {
                 detected.addAll(segmentSurfaces);
         }
         return detected;
+    }
+
+    private static boolean allowsTunnel(RoadSegment segment, boolean detectLegacyTunnels) {
+        var structure = segment.presetSnapshot().structure();
+        return structure.type() == RoadStructureSettings.Type.TUNNEL
+                || detectLegacyTunnels && structure.type() == RoadStructureSettings.Type.LEGACY
+                        && !structure.sunkenRoad();
     }
 
     public static boolean isTerrain(BlockState state) {
@@ -288,7 +317,7 @@ public final class RoadTunnelPlanner {
         return covered(geometry.sample(distance), width, world, existingRoadPosition, null);
     }
 
-    private static boolean covered(PathSample sample, int width, PlacementBlockWorld world,
+    static boolean covered(PathSample sample, int width, PlacementBlockWorld world,
                                    Predicate<BlockPos> existingRoadPosition, SurfaceIndex surfaceIndex) {
         RoadVector left = sample.tangent().horizontalLeftUnit();
         int coveredColumns = 0;

@@ -7,10 +7,14 @@ import com.cookiecraftmods.roadbuilder.geometry.ReferenceGeometryReverser;
 import com.cookiecraftmods.roadbuilder.geometry.ReferenceGeometryEditor;
 import com.cookiecraftmods.roadbuilder.geometry.RoundaboutGeometry;
 import com.cookiecraftmods.roadbuilder.geometry.StraightGeometry;
+import com.cookiecraftmods.roadbuilder.placement.PlacementBlockWorld;
+import com.cookiecraftmods.roadbuilder.placement.RoadConstructionTypePlanner;
+import com.cookiecraftmods.roadbuilder.placement.ConstructionLimits;
 import com.cookiecraftmods.roadbuilder.preset.LaneComponent;
 import com.cookiecraftmods.roadbuilder.preset.LaneTravelDirection;
 import com.cookiecraftmods.roadbuilder.preset.RoadPreset;
 import com.cookiecraftmods.roadbuilder.preset.TrafficHandedness;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
@@ -28,6 +32,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 public final class RoadGraph {
@@ -345,6 +350,20 @@ public final class RoadGraph {
             RoadPreset preset,
             boolean sunkenRoad
     ) {
+        return prepareSegmentReplacement(segmentId, presetId, preset, RoadStructureSettings.legacy(sunkenRoad));
+    }
+
+    public PreparedSegmentReplacement prepareSegmentReplacement(
+            RoadSegmentId segmentId, ResourceLocation presetId, RoadPreset preset, RoadStructureSettings settings
+    ) {
+        return prepareSegmentReplacement(segmentId, presetId, preset, settings, null, position -> false,
+                ConstructionLimits.DEFAULT_MINIMUM_ROAD_TYPE_LENGTH);
+    }
+
+    public PreparedSegmentReplacement prepareSegmentReplacement(
+            RoadSegmentId segmentId, ResourceLocation presetId, RoadPreset preset, RoadStructureSettings settings,
+            PlacementBlockWorld planningWorld, Predicate<BlockPos> existingRoad, int minimumRoadTypeLength
+    ) {
         Objects.requireNonNull(segmentId, "segmentId");
         Objects.requireNonNull(presetId, "presetId");
         Objects.requireNonNull(preset, "preset");
@@ -364,6 +383,11 @@ public final class RoadGraph {
         RoadPresetSnapshot presetSnapshot = original.lanes().stream().anyMatch(lane ->
                 lane.component().type() == com.cookiecraftmods.roadbuilder.preset.LaneType.ROUNDABOUT)
                 ? roundaboutSnapshot(preset) : RoadPresetSnapshot.from(preset);
+        // A preset-only replacement from an older client preserves an explicit type.
+        if (settings.type() == RoadStructureSettings.Type.LEGACY
+                && original.presetSnapshot().structure().type() != RoadStructureSettings.Type.LEGACY) {
+            settings = original.presetSnapshot().structure();
+        }
         RoadSegment replacement = RoadSegment.path(
                 original.id(),
                 original.roadId(),
@@ -372,10 +396,18 @@ public final class RoadGraph {
                 original.referenceGeometry(),
                 presetId,
                 preset.revision(),
-                presetSnapshot.withSunkenRoad(sunkenRoad),
+                presetSnapshot.withStructure(settings),
                 original.trafficHandedness(),
                 replacementLaneIds
         );
+        List<RoadNode> addedNodes = new ArrayList<>();
+        List<RoadSegment> replacements = List.of(replacement);
+        if (settings.type() == RoadStructureSettings.Type.AUTOMATIC) {
+            var plan = new RoadConstructionTypePlanner(minimumRoadTypeLength).plan(original.referenceGeometry(),
+                    presetSnapshot.surfaceBlockWidth(), settings, Objects.requireNonNull(planningWorld), existingRoad);
+            replacements = divideByStructure(replacement, plan.cuts(),
+                    plan.types().stream().map(settings::resolve).toList(), addedNodes, generated, true);
+        }
         Set<RoadLaneId> oldLanes = original.lanes().stream()
                 .map(RoadLane::id)
                 .collect(java.util.stream.Collectors.toSet());
@@ -386,50 +418,76 @@ public final class RoadGraph {
                 .sorted()
                 .toList();
         Map<RoadSegmentId, RoadSegment> candidate = new HashMap<>(segments);
-        candidate.put(segmentId, replacement);
+        replacements.forEach(segment -> candidate.put(segment.id(), segment));
+        Set<RoadNodeId> affectedNodes = new HashSet<>(Set.of(original.startNodeId(), original.endNodeId()));
+        addedNodes.forEach(node -> affectedNodes.add(node.id()));
         List<LaneConnector> added = rebuildStraightConnectors(
                 candidate.values(),
-                Set.of(replacement.startNodeId(), replacement.endNodeId()),
+                affectedNodes,
                 removed,
                 generated
         );
-        return new PreparedSegmentReplacement(
-                revision, original, replacement, removed, added
+        PreparedSegmentReplacement edit = new PreparedSegmentReplacement(
+                revision, original, replacements, addedNodes, removed, added
         );
+        previewSegmentReplacement(edit);
+        return edit;
     }
 
-    public void applySegmentReplacement(PreparedSegmentReplacement edit) {
+    private void requireCurrentReplacement(PreparedSegmentReplacement edit) {
         Objects.requireNonNull(edit, "edit");
         if (revision != edit.expectedRevision()
                 || !edit.original().equals(segments.get(edit.original().id()))) {
             throw new IllegalStateException("road graph changed after replacement preflight");
         }
+    }
+
+    public RoadGraph previewSegmentReplacement(PreparedSegmentReplacement edit) {
+        requireCurrentReplacement(edit);
         RoadGraphSnapshot before = snapshot();
         Map<RoadSegmentId, RoadSegment> candidateSegments =
                 new HashMap<>(before.segments());
-        candidateSegments.put(edit.replacement().id(), edit.replacement());
+        edit.replacements().forEach(segment -> candidateSegments.put(segment.id(), segment));
+        Map<RoadNodeId, RoadNode> candidateNodes = new HashMap<>(before.nodes());
+        for (RoadNode node : edit.addedNodes()) {
+            if (candidateNodes.putIfAbsent(node.id(), node) != null) {
+                throw new IllegalArgumentException("replacement node ID already exists");
+            }
+        }
         Map<LaneConnectorId, LaneConnector> candidateConnectors =
                 new HashMap<>(before.connectors());
         edit.removedConnectorIds().forEach(candidateConnectors::remove);
         edit.addedConnectors().forEach(connector ->
                 candidateConnectors.put(connector.id(), connector));
-        RoadGraph.restore(
+        var definitions = migrateDefinitionsForSplits(junctionDefinitions,
+                List.of(new PreparedSegmentSplit(edit.original(), edit.replacements())));
+        return RoadGraph.restore(
                 dimension,
                 revision + 1,
                 roads.values(),
-                nodes.values(),
+                candidateNodes.values(),
                 candidateSegments.values(),
                 candidateConnectors.values(),
-                junctionDefinitions.values(),
+                definitions.values(),
                 limits,
                 () -> { }
         );
+    }
+
+    public void applySegmentReplacement(PreparedSegmentReplacement edit) {
+        RoadGraph staged = previewSegmentReplacement(edit);
         changeListener.run();
-        RoadSegment removed = segments.put(edit.replacement().id(), edit.replacement());
+        RoadSegment removed = segments.remove(edit.original().id());
         removed.lanes().forEach(lane -> lanes.remove(lane.id()));
-        edit.replacement().lanes().forEach(lane -> lanes.put(lane.id(), lane));
+        edit.addedNodes().forEach(node -> nodes.put(node.id(), node));
+        for (RoadSegment segment : edit.replacements()) {
+            segments.put(segment.id(), segment);
+            segment.lanes().forEach(lane -> lanes.put(lane.id(), lane));
+        }
         edit.removedConnectorIds().forEach(connectors::remove);
         edit.addedConnectors().forEach(connector -> connectors.put(connector.id(), connector));
+        junctionDefinitions.clear();
+        junctionDefinitions.putAll(staged.junctionDefinitions);
         revision++;
     }
 
@@ -774,6 +832,13 @@ public final class RoadGraph {
             RoadPreset preset,
             TrafficHandedness handedness
     ) {
+        return prepareStraightRoad(geometry, presetId, preset, handedness, RoadStructureSettings.LEGACY);
+    }
+
+    private PreparedRoadAddition prepareStraightRoad(
+            ReferenceGeometry geometry, ResourceLocation presetId, RoadPreset preset,
+            TrafficHandedness handedness, RoadStructureSettings structure
+    ) {
         Objects.requireNonNull(geometry, "geometry");
         Objects.requireNonNull(presetId, "presetId");
         Objects.requireNonNull(preset, "preset");
@@ -830,7 +895,7 @@ public final class RoadGraph {
                 geometry,
                 presetId,
                 preset.revision(),
-                RoadPresetSnapshot.from(preset),
+                RoadPresetSnapshot.from(preset).withStructure(structure),
                 handedness,
                 laneIds
         );
@@ -880,19 +945,26 @@ public final class RoadGraph {
             RoadPreset preset,
             TrafficHandedness handedness
     ) {
+        return prepareRoadNetwork(geometry, presetId, preset, handedness, RoadStructureSettings.LEGACY);
+    }
+
+    public PreparedRoadNetworkMutation prepareRoadNetwork(
+            ReferenceGeometry geometry, ResourceLocation presetId, RoadPreset preset,
+            TrafficHandedness handedness, RoadStructureSettings structure
+    ) {
         if (geometry instanceof RoundaboutGeometry roundabout) {
             return prepareRoundaboutNetwork(
                     roundabout,
                     presetId,
                     preset,
                     handedness
-            );
+            ).withStructure(structure);
         }
         return prepareIntersectingRoadNetwork(
                 geometry,
                 presetId,
                 preset,
-                handedness
+                handedness, structure
         );
     }
 
@@ -900,15 +972,22 @@ public final class RoadGraph {
     public PreparedRoadNetworkMutation prepareParallelRoadNetwork(
             ReferenceGeometry primary, ReferenceGeometry parallel, ResourceLocation presetId,
             RoadPreset preset, TrafficHandedness handedness) {
+        return prepareParallelRoadNetwork(primary, parallel, presetId, preset, handedness,
+                RoadStructureSettings.LEGACY);
+    }
+
+    public PreparedRoadNetworkMutation prepareParallelRoadNetwork(
+            ReferenceGeometry primary, ReferenceGeometry parallel, ResourceLocation presetId,
+            RoadPreset preset, TrafficHandedness handedness, RoadStructureSettings structure) {
         RoadGraph staged = restore(dimension, revision, roads.values(), nodes.values(),
                 segments.values(), connectors.values(), junctionDefinitions.values(), limits, () -> { });
-        PreparedRoadNetworkMutation first = staged.prepareRoadNetwork(primary, presetId, preset, handedness);
-        staged.applyNetworkMutation(first);
+        PreparedRoadNetworkMutation first = staged.prepareRoadNetwork(primary, presetId, preset, handedness, structure);
+        staged.applyNetworkMutation(first, true);
         PreparedRoadNetworkMutation second = parallel instanceof RoundaboutGeometry ring
-                ? staged.prepareRoundaboutNetwork(ring, presetId, preset, handedness, true)
+                ? staged.prepareRoundaboutNetwork(ring, presetId, preset, handedness, true).withStructure(structure)
                 : staged.prepareRoadNetwork(
                         com.cookiecraftmods.roadbuilder.geometry.ReferenceGeometryReverser.reverse(parallel),
-                        presetId, preset, handedness);
+                        presetId, preset, handedness, structure.reversed());
         if (second.createsRoad()) {
             // The pair is one road operation; keep its disconnected segments under one road ID.
             List<RoadSegment> pairedSegments = second.placedSegments().stream().map(segment ->
@@ -920,7 +999,7 @@ public final class RoadGraph {
                     second.addedNodes(), second.segmentSplits(), pairedSegments,
                     second.removedConnectorIds(), second.addedConnectors());
         }
-        staged.applyNetworkMutation(second);
+        staged.applyNetworkMutation(second, true);
         Map<RoadSegmentId, List<RoadSegment>> laterSplits = new HashMap<>();
         second.segmentSplits().forEach(split -> laterSplits.put(split.original().id(), split.replacements()));
         List<PreparedSegmentSplit> combinedSplits = new ArrayList<>();
@@ -1119,7 +1198,7 @@ public final class RoadGraph {
                 geometry,
                 presetId,
                 preset,
-                handedness
+                handedness, RoadStructureSettings.LEGACY
         );
     }
 
@@ -1135,37 +1214,53 @@ public final class RoadGraph {
             com.cookiecraftmods.roadbuilder.placement.PlacementBlockWorld world,
             java.util.function.Predicate<net.minecraft.core.BlockPos> existingRoadPosition
     ) {
+        return withPlannedStructures(mutation, world, existingRoadPosition,
+                ConstructionLimits.DEFAULT_MINIMUM_ROAD_TYPE_LENGTH);
+    }
+
+    public PreparedRoadNetworkMutation withPlannedStructures(
+            PreparedRoadNetworkMutation mutation,
+            com.cookiecraftmods.roadbuilder.placement.PlacementBlockWorld world,
+            java.util.function.Predicate<net.minecraft.core.BlockPos> existingRoadPosition,
+            int minimumRoadTypeLength
+    ) {
         List<RoadNode> nodes = new ArrayList<>(mutation.addedNodes());
         List<RoadSegment> placed = new ArrayList<>();
         Set<RoadNodeId> affected = new HashSet<>();
         Set<UUID> generated = new HashSet<>();
+        boolean resolvedAutomatic = false;
+        var automaticPlans = automaticStructurePlans(
+                mutation.placedSegments(), world, existingRoadPosition, minimumRoadTypeLength);
         for (RoadSegment segment : mutation.placedSegments()) {
-            if (segment.presetSnapshot().sunkenRoad()) { placed.add(segment); continue; }
+            var settings = segment.presetSnapshot().structure();
             var geometry = segment.referenceGeometry();
-            List<Double> cuts = com.cookiecraftmods.roadbuilder.placement.RoadTunnelPlanner.portalFractions(
-                    geometry, segment.presetSnapshot().surfaceBlockWidth(), world, existingRoadPosition);
-            if (cuts.isEmpty()) { placed.add(segment); continue; }
-            List<RoadNodeId> boundaries = new ArrayList<>();
-            boundaries.add(segment.startNodeId());
-            List<RoadPoint> points = new ArrayList<>();
-            for (double fraction : cuts) {
-                RoadPoint point = geometry.sample(fraction * geometry.length()).position();
-                RoadNode node = new RoadNode(new RoadNodeId(nextGeneratedId(generated)), point);
-                nodes.add(node);
-                points.add(point);
-                boundaries.add(node.id());
+            List<Double> cuts;
+            List<RoadStructureSettings> structures;
+            if (settings.type() == RoadStructureSettings.Type.AUTOMATIC) {
+                var plan = automaticPlans.get(segment.id());
+                cuts = plan.cuts();
+                structures = plan.types().stream().map(settings::resolve).toList();
+                resolvedAutomatic = true;
+            } else if (settings.type() == RoadStructureSettings.Type.LEGACY && !settings.sunkenRoad()) {
+                cuts = com.cookiecraftmods.roadbuilder.placement.RoadTunnelPlanner.portalFractions(
+                        geometry, segment.presetSnapshot().surfaceBlockWidth(), world, existingRoadPosition);
+                structures = java.util.Collections.nCopies(cuts.size() + 1, settings);
+            } else {
+                placed.add(segment);
+                continue;
             }
-            boundaries.add(segment.endNodeId());
-            affected.addAll(boundaries);
-            var parts = ReferenceGeometryEditor.split(geometry, cuts, points);
-            for (int index = 0; index < parts.size(); index++) {
-                placed.add(RoadSegment.path(new RoadSegmentId(nextGeneratedId(generated)), segment.roadId(),
-                        boundaries.get(index), boundaries.get(index + 1), parts.get(index), segment.presetId(),
-                        segment.presetRevision(), segment.presetSnapshot(), segment.trafficHandedness(),
-                        generatedLaneIds(segment.presetSnapshot().lanes(segment.trafficHandedness()).size(), generated)));
+            var parts = divideByStructure(segment, cuts, structures, nodes, generated, false);
+            placed.addAll(parts);
+            if (!cuts.isEmpty()) {
+                parts.forEach(part -> affected.add(part.startNodeId()));
+                affected.add(segment.endNodeId());
             }
         }
-        if (affected.isEmpty()) return mutation;
+        if (affected.isEmpty()) {
+            return resolvedAutomatic ? new PreparedRoadNetworkMutation(mutation.expectedRevision(), mutation.road(),
+                    mutation.createsRoad(), nodes, mutation.segmentSplits(), placed,
+                    mutation.removedConnectorIds(), mutation.addedConnectors()) : mutation;
+        }
         Map<RoadSegmentId, RoadSegment> resulting = new HashMap<>(segments);
         mutation.segmentSplits().forEach(split -> {
             resulting.remove(split.original().id());
@@ -1192,11 +1287,79 @@ public final class RoadGraph {
         return result;
     }
 
+    private static Map<RoadSegmentId, RoadConstructionTypePlanner.Plan> automaticStructurePlans(
+            List<RoadSegment> segments, PlacementBlockWorld world, Predicate<BlockPos> existingRoad,
+            int minimumRoadTypeLength
+    ) {
+        var plans = new HashMap<RoadSegmentId, RoadConstructionTypePlanner.Plan>();
+        var planner = new RoadConstructionTypePlanner(minimumRoadTypeLength);
+        for (int first = 0; first < segments.size();) {
+            RoadSegment segment = segments.get(first);
+            var settings = segment.presetSnapshot().structure();
+            if (settings.type() != RoadStructureSettings.Type.AUTOMATIC) {
+                first++;
+                continue;
+            }
+            int width = segment.presetSnapshot().surfaceBlockWidth();
+            int end = first + 1;
+            while (end < segments.size()
+                    && segments.get(end - 1).endNodeId().equals(segments.get(end).startNodeId())
+                    && settings.equals(segments.get(end).presetSnapshot().structure())
+                    && width == segments.get(end).presetSnapshot().surfaceBlockWidth()) {
+                end++;
+            }
+            var group = segments.subList(first, end);
+            var result = planner.planConnected(group.stream().map(RoadSegment::referenceGeometry).toList(),
+                    width, settings, world, existingRoad);
+            for (int index = 0; index < group.size(); index++) {
+                plans.put(group.get(index).id(), result.get(index));
+            }
+            first = end;
+        }
+        return plans;
+    }
+
+    private List<RoadSegment> divideByStructure(RoadSegment segment, List<Double> cuts,
+            List<RoadStructureSettings> structures, List<RoadNode> addedNodes, Set<UUID> generated,
+            boolean retainFirstIdentity) {
+        var geometry = segment.referenceGeometry();
+        if (cuts.isEmpty()) {
+            return List.of(segment.presetSnapshot().structure().equals(structures.get(0)) ? segment : RoadSegment.path(
+                    segment.id(), segment.roadId(), segment.startNodeId(), segment.endNodeId(),
+                    geometry, segment.presetId(), segment.presetRevision(),
+                    segment.presetSnapshot().withStructure(structures.get(0)), segment.trafficHandedness(),
+                    segment.lanes().stream().map(RoadLane::id).toList()));
+        }
+        List<RoadNodeId> boundaries = new ArrayList<>();
+        boundaries.add(segment.startNodeId());
+        List<RoadPoint> points = new ArrayList<>();
+        for (double fraction : cuts) {
+            RoadPoint point = geometry.sample(fraction * geometry.length()).position();
+            RoadNode node = new RoadNode(new RoadNodeId(nextGeneratedId(generated)), point);
+            addedNodes.add(node);
+            points.add(point);
+            boundaries.add(node.id());
+        }
+        boundaries.add(segment.endNodeId());
+        var geometries = ReferenceGeometryEditor.split(geometry, cuts, points);
+        List<RoadSegment> parts = new ArrayList<>(geometries.size());
+        for (int index = 0; index < geometries.size(); index++) {
+            boolean retain = index == 0 && retainFirstIdentity;
+            parts.add(RoadSegment.path(retain ? segment.id() : new RoadSegmentId(nextGeneratedId(generated)),
+                    segment.roadId(), boundaries.get(index), boundaries.get(index + 1), geometries.get(index),
+                    segment.presetId(), segment.presetRevision(),
+                    segment.presetSnapshot().withStructure(structures.get(index)), segment.trafficHandedness(),
+                    retain ? segment.lanes().stream().map(RoadLane::id).toList()
+                            : generatedLaneIds(segment.lanes().size(), generated)));
+        }
+        return parts;
+    }
+
     private PreparedRoadNetworkMutation prepareIntersectingRoadNetwork(
             ReferenceGeometry geometry,
             ResourceLocation presetId,
             RoadPreset preset,
-            TrafficHandedness handedness
+            TrafficHandedness handedness, RoadStructureSettings structure
     ) {
         Objects.requireNonNull(geometry, "geometry");
         Objects.requireNonNull(presetId, "presetId");
@@ -1225,7 +1388,7 @@ public final class RoadGraph {
                     geometry,
                     presetId,
                     preset,
-                    handedness
+                    handedness, structure
             );
             return withJunctionElevations(new PreparedRoadNetworkMutation(
                     addition.expectedRevision(),
@@ -1415,7 +1578,7 @@ public final class RoadGraph {
                     placedGeometries.get(index),
                     presetId,
                     preset.revision(),
-                    RoadPresetSnapshot.from(preset),
+                    RoadPresetSnapshot.from(preset).withStructure(structure),
                     handedness,
                     generatedLaneIds(preset.lanes().size(), generated)
             ));
@@ -1526,6 +1689,14 @@ public final class RoadGraph {
     }
 
     public void applyNetworkMutation(PreparedRoadNetworkMutation mutation) {
+        applyNetworkMutation(mutation, false);
+    }
+
+    private void applyNetworkMutation(PreparedRoadNetworkMutation mutation, boolean staging) {
+        if (!staging && mutation.allUpsertedSegments().stream().anyMatch(segment ->
+                segment.presetSnapshot().structure().type() == RoadStructureSettings.Type.AUTOMATIC)) {
+            throw new IllegalArgumentException("resolve automatic road types before applying the mutation");
+        }
         Objects.requireNonNull(mutation, "mutation");
         if (revision != mutation.expectedRevision()) {
             throw new IllegalStateException("road graph changed after placement preflight");

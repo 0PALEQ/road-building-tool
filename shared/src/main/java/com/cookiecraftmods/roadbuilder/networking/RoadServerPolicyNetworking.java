@@ -33,6 +33,9 @@ final class RoadServerPolicyNetworking {
             }
             RoadBuilderServerPolicy saved = RoadBuilderServerPolicyLoader
                     .updateConfigured(change.expected(), change.proposed()).orElse(null);
+            if (saved != null) {
+                RoadBuilderServerNetworking.applyRoadTypeLength(saved);
+            }
             return RoadServerPolicyResultS2CPacket.current(
                     packet.requestId(), saved == null ? Code.STALE : Code.SAVED, saved);
         } catch (IOException | RuntimeException failure) {
