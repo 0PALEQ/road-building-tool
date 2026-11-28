@@ -108,6 +108,10 @@ public final class RoadBuilderServerNetworking {
                 RoadPackImportC2SPacket.TYPE, RoadPresetNetworking::receiveRoadPackImport)) {
             throw new IllegalStateException("road pack import receiver is already registered");
         }
+        if (!RoadServerTransport.registerGlobalReceiver(
+                RoadServerPolicyRequestC2SPacket.TYPE, RoadServerPolicyNetworking::receive)) {
+            throw new IllegalStateException("server policy receiver is already registered");
+        }
         if (!RoadServerTransport.registerGlobalReceiver(ClientRoadIntentC2SPacket.TYPE,
                 (packet, player) -> receiveClientRoadIntent(packet, player))) {
             throw new IllegalStateException("client road intent receiver is already registered");

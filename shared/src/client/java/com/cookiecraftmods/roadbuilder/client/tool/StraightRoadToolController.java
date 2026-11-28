@@ -6,6 +6,7 @@ import com.cookiecraftmods.roadbuilder.client.RoadBuilderClient;
 import com.cookiecraftmods.roadbuilder.client.mode.RoadBuilderModeExitReason;
 import com.cookiecraftmods.roadbuilder.client.networking.RoadBuilderClientNetworking;
 import com.cookiecraftmods.roadbuilder.client.ui.RoadBuilderSettingsScreen;
+import com.cookiecraftmods.roadbuilder.client.ui.RoadServerPolicyScreen;
 import com.cookiecraftmods.roadbuilder.client.ui.RoadBuilderToolbarLayout;
 import com.cookiecraftmods.roadbuilder.client.ui.RoadBuilderToolbarPresetWindow;
 import com.cookiecraftmods.roadbuilder.client.ui.RoadBuilderToolGroup;
@@ -327,7 +328,7 @@ public final class StraightRoadToolController {
 
     public void updatePointer(Minecraft client) {
         Objects.requireNonNull(client, "client");
-        if (client.screen instanceof RoadBuilderSettingsScreen) {
+        if (client.screen instanceof RoadBuilderSettingsScreen || client.screen instanceof RoadServerPolicyScreen) {
             return;
         }
         AuxiliaryLanePorts.Port previousPort = hoveredLanePort;

@@ -9,6 +9,7 @@ import net.fabricmc.loader.api.FabricLoader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Optional;
 import java.util.Set;
 
 import static com.cookiecraftmods.roadbuilder.config.JsonConfigIO.bool;
@@ -34,7 +35,47 @@ public final class RoadBuilderServerPolicyLoader {
     }
 
     public static RoadBuilderServerPolicy load() {
-        return load(FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME));
+        return load(configPath());
+    }
+
+    public static RoadBuilderServerPolicy readConfigured() throws IOException {
+        return readConfigured(configPath());
+    }
+
+    public static Optional<RoadBuilderServerPolicy> updateConfigured(
+            RoadBuilderServerPolicy expected, RoadBuilderServerPolicy proposed
+    ) throws IOException {
+        return updateConfigured(configPath(), expected, proposed);
+    }
+
+    private static Path configPath() {
+        return FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
+    }
+
+    static RoadBuilderServerPolicy readConfigured(Path path) throws IOException {
+        if (Files.notExists(path)) {
+            return RoadBuilderServerPolicy.DEFAULTS;
+        }
+        return decode(JsonConfigIO.readObject(path));
+    }
+
+    static synchronized Optional<RoadBuilderServerPolicy> updateConfigured(
+            Path path, RoadBuilderServerPolicy expected, RoadBuilderServerPolicy proposed
+    ) throws IOException {
+        RoadBuilderServerPolicy current = readConfigured(path);
+        if (!current.equals(expected)) {
+            return Optional.empty();
+        }
+        RoadBuilderServerPolicy updated = new RoadBuilderServerPolicy(
+                current.schemaVersion(),
+                proposed.constructionLimits(),
+                proposed.transitionsPerTick(),
+                current.forceRestorePermissionLevel(),
+                proposed.trafficHandedness(),
+                current.durableJournalRequired()
+        );
+        write(path, updated);
+        return Optional.of(updated);
     }
 
     public static RoadBuilderServerPolicy load(Path path) {
@@ -51,7 +92,7 @@ public final class RoadBuilderServerPolicyLoader {
             return RoadBuilderServerPolicy.DEFAULTS;
         }
         try {
-            return decode(JsonConfigIO.readObject(path));
+            return readConfigured(path);
         } catch (IOException | RuntimeException invalid) {
             RoadBuilder.LOGGER.error(
                     "Invalid Road Builder server policy at {}; using safe defaults: {}",

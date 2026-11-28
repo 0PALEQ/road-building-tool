@@ -28,6 +28,8 @@ import com.cookiecraftmods.roadbuilder.networking.PresetSaveIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.PresetSaveResultS2CPacket;
 import com.cookiecraftmods.roadbuilder.networking.RoadPackImportC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.RoadPackImportResultS2CPacket;
+import com.cookiecraftmods.roadbuilder.networking.RoadServerPolicyRequestC2SPacket;
+import com.cookiecraftmods.roadbuilder.networking.RoadServerPolicyResultS2CPacket;
 import com.cookiecraftmods.roadbuilder.networking.PresetDeleteIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.preset.RoadPreset;
 import com.cookiecraftmods.roadbuilder.preset.RoadPresetCatalog;
@@ -75,9 +77,11 @@ public final class RoadBuilderClientNetworking {
             PRESET_CONTENT_RESULTS = new LinkedHashMap<>();
     private static final Map<UUID, PresetSaveResultS2CPacket>
             PRESET_SAVE_RESULTS = new LinkedHashMap<>();
-    private static final int MAX_CACHED_PACK_IMPORT_RESULTS = 16;
+    private static final int MAX_CACHED_ADMIN_RESULTS = 16;
     private static final Map<UUID, RoadPackImportResultS2CPacket>
             PACK_IMPORT_RESULTS = new LinkedHashMap<>();
+    private static final Map<UUID, RoadServerPolicyResultS2CPacket>
+            SERVER_POLICY_RESULTS = new LinkedHashMap<>();
     private static ResourceLocation selectedPresetId;
     private static ResourceLocation preferredPresetId =
             RoadPresetSelectionPreferences.load().orElse(null);
@@ -200,6 +204,11 @@ public final class RoadBuilderClientNetworking {
         if (!RoadClientTransport.registerGlobalReceiver(
                 RoadPackImportResultS2CPacket.TYPE, RoadBuilderClientNetworking::rememberPackImportResult)) {
             throw new IllegalStateException("road pack import result receiver is already registered");
+        }
+
+        if (!RoadClientTransport.registerGlobalReceiver(
+                RoadServerPolicyResultS2CPacket.TYPE, RoadBuilderClientNetworking::rememberServerPolicyResult)) {
+            throw new IllegalStateException("server policy result receiver is already registered");
         }
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> clearConnectionState());
@@ -390,6 +399,18 @@ public final class RoadBuilderClientNetworking {
         return Optional.ofNullable(PRESET_CONTENT_RESULTS.remove(
                 Objects.requireNonNull(requestId, "requestId")
         ));
+    }
+
+    public static boolean sendServerPolicyRequest(RoadServerPolicyRequestC2SPacket packet) {
+        if (!RoadClientTransport.canSend(RoadServerPolicyRequestC2SPacket.TYPE)) {
+            return false;
+        }
+        RoadClientTransport.send(packet);
+        return true;
+    }
+
+    public static synchronized Optional<RoadServerPolicyResultS2CPacket> takeServerPolicyResult(UUID requestId) {
+        return Optional.ofNullable(SERVER_POLICY_RESULTS.remove(requestId));
     }
 
     public static boolean sendRoadPackImport(RoadPackImportC2SPacket packet) {
@@ -618,6 +639,7 @@ public final class RoadBuilderClientNetworking {
         PRESET_CONTENT_RESULTS.clear();
         PRESET_SAVE_RESULTS.clear();
         PACK_IMPORT_RESULTS.clear();
+        SERVER_POLICY_RESULTS.clear();
     }
 
         public static synchronized void clearConnectionState() {
@@ -800,8 +822,12 @@ public final class RoadBuilderClientNetworking {
         }
     }
 
+    private static synchronized void rememberServerPolicyResult(RoadServerPolicyResultS2CPacket packet) {
+        rememberBounded(SERVER_POLICY_RESULTS, packet.requestId(), packet, MAX_CACHED_ADMIN_RESULTS);
+    }
+
     private static synchronized void rememberPackImportResult(RoadPackImportResultS2CPacket packet) {
-        rememberBounded(PACK_IMPORT_RESULTS, packet.requestId(), packet, MAX_CACHED_PACK_IMPORT_RESULTS);
+        rememberBounded(PACK_IMPORT_RESULTS, packet.requestId(), packet, MAX_CACHED_ADMIN_RESULTS);
     }
 
     private static synchronized void rememberPresetSaveResult(

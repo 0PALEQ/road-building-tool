@@ -112,7 +112,12 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
         body = new UiRectangle(left, tabY + 24, contentWidth, Math.max(1, panel.height() - bodyMargin));
         if (section == Section.SERVER) {
             packImport.addControls(body, this::addRenderableWidget);
-            int backWidth = Math.min(100, contentWidth);
+            int halfFooter = Math.max(1, (contentWidth - GAP) / 2);
+            int backWidth = Math.min(100, halfFooter);
+            int configWidth = Math.min(150, halfFooter);
+            addButton(new UiRectangle(left, panel.bottom() - 26, configWidth, 20),
+                    text("server_policy.open"), RoadTextButton.Style.NORMAL,
+                    () -> minecraft.setScreen(new RoadServerPolicyScreen(this, minecraft.getConnection())));
             addButton(new UiRectangle(body.right() - backWidth, panel.bottom() - 26, backWidth, 20),
                     CommonComponents.GUI_BACK, RoadTextButton.Style.NORMAL, () -> selectSection(personalSection));
             return;

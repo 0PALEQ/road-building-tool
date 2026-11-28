@@ -16,6 +16,7 @@ public record RoadBuilderServerPolicy(
         boolean durableJournalRequired
 ) {
     public static final int CURRENT_SCHEMA_VERSION = 1;
+    public static final int MAXIMUM_TRANSITIONS_PER_TICK = 16_384;
     public static final RoadBuilderServerPolicy DEFAULTS =
             new RoadBuilderServerPolicy(
                     CURRENT_SCHEMA_VERSION,
@@ -33,7 +34,7 @@ public record RoadBuilderServerPolicy(
             );
         }
         Objects.requireNonNull(constructionLimits, "constructionLimits");
-        if (transitionsPerTick < 1 || transitionsPerTick > 16_384) {
+        if (transitionsPerTick < 1 || transitionsPerTick > MAXIMUM_TRANSITIONS_PER_TICK) {
             throw new IllegalArgumentException(
                     "transitionsPerTick must be between 1 and 16384"
             );
