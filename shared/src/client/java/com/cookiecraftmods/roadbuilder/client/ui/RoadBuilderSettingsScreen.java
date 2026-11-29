@@ -52,6 +52,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
     private boolean invertVerticalDrag;
     private boolean gridEnabled;
     private boolean tangentEnabled;
+    private boolean streetLamps;
     private RoadSnapPriority priority;
     private UiRectangle panel;
     private UiRectangle body;
@@ -131,6 +132,8 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
             addToggle("invert_movement", () -> invertMovement, value -> invertMovement = value);
             addToggle("invert_horizontal_drag", () -> invertHorizontalDrag, value -> invertHorizontalDrag = value);
             addToggle("invert_vertical_drag", () -> invertVerticalDrag, value -> invertVerticalDrag = value);
+        } else if (section == Section.CONSTRUCTION) {
+            addToggle("street_lamps", () -> streetLamps, value -> streetLamps = value);
         } else {
             for (Distance distance : Distance.values()) {
                 addDistance(distance);
@@ -216,7 +219,11 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
     }
 
     private UiRectangle row(String key) {
-        int rowCount = section == Section.CAMERA ? 3 : 6;
+        int rowCount = switch (section) {
+            case CAMERA -> 3;
+            case SNAPPING -> 6;
+            case CONSTRUCTION, SERVER -> 1;
+        };
         int rowStep = Math.min(32, Math.max(1, (body.height() - PADDING) / rowCount));
         int rowHeight = Math.max(1, Math.min(20, rowStep - 2));
         int rowY = body.y() + (body.height() - rowCount * rowStep) / 2
@@ -284,6 +291,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
         invertVerticalDrag = preferences.invertVerticalMouseDrag();
         gridEnabled = preferences.snapGridEnabled();
         tangentEnabled = preferences.snapTangentEnabled();
+        streetLamps = preferences.streetLamps();
         priority = preferences.snapPriority();
         distances.put(Distance.SNAP_RANGE, formatDistance(preferences.snapRange()));
         distances.put(Distance.GRID_SPACING, formatDistance(preferences.snapGridSpacing()));
@@ -316,7 +324,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
         return new RoadBuilderClientPreferences(
                 RoadBuilderClientPreferences.CURRENT_SCHEMA_VERSION,
                 invertMovement, invertHorizontalDrag, invertVerticalDrag,
-                snapRange, gridSpacing, priority, gridEnabled, tangentEnabled, guidelineRange);
+                snapRange, gridSpacing, priority, gridEnabled, tangentEnabled, guidelineRange, streetLamps);
     }
 
     private void draftChanged() {
@@ -430,6 +438,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
     private enum Section {
         CAMERA,
         SNAPPING,
+        CONSTRUCTION,
         SERVER
     }
 

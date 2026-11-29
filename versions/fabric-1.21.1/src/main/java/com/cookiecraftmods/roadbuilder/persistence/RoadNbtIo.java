@@ -8,6 +8,7 @@ import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.NbtIo;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.UUID;
 import java.nio.file.Path;
 
@@ -17,6 +18,10 @@ public final class RoadNbtIo {
 
     public static CompoundTag readCompressed(Path path) throws IOException {
         return NbtIo.readCompressed(path, NbtAccounter.unlimitedHeap());
+    }
+
+    public static CompoundTag readCompressed(InputStream input) throws IOException {
+        return NbtIo.readCompressed(input, NbtAccounter.create(1_048_576));
     }
 
     public static void writeCompressed(CompoundTag tag, Path path) throws IOException {

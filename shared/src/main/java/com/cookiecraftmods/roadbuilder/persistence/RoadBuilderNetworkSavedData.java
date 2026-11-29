@@ -40,6 +40,7 @@ import com.cookiecraftmods.roadbuilder.preset.IntersectionControl;
 import com.cookiecraftmods.roadbuilder.preset.RoadClass;
 import com.cookiecraftmods.roadbuilder.preset.RoadClassification;
 import com.cookiecraftmods.roadbuilder.preset.RoadIntersectionStyle;
+import com.cookiecraftmods.roadbuilder.preset.MedianTrees;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceBand;
 import com.cookiecraftmods.roadbuilder.preset.RoadMarkingPattern;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
@@ -69,7 +70,7 @@ import java.util.Set;
 import java.util.UUID;
 
 public final class RoadBuilderNetworkSavedData extends RoadSavedData {
-    public static final int CURRENT_SCHEMA_VERSION = 6;
+    public static final int CURRENT_SCHEMA_VERSION = 7;
     public static final String DATA_NAME = "roadbuilder_road_graph";
 
     private static final int MAXIMUM_RESOURCE_ID_CHARACTERS = 128;
@@ -222,6 +223,7 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
     private static final Set<String> LEGACY_SURFACE_BAND_KEYS =
             Set.of(ROLE_KEY, WIDTH_KEY, BLOCK_KEY);
     private static final String UNDERLAY_BLOCK_SET_KEY = "underlay_block_set";
+    private static final String MEDIAN_TREES_KEY = "median_trees";
     private static final String PAVEMENT_OVERRIDE_KEY = "pavement_override";
     private static final String CROSSWALK_OVERRIDE_KEY = "crosswalk_override";
     private static final Set<String> SURFACE_BAND_KEYS =
@@ -580,7 +582,7 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
         tag.putString(SOURCE_ID_KEY, segment.presetId().toString());
         tag.putInt(SOURCE_REVISION_KEY, segment.presetRevision());
         tag.putInt(SURFACE_WIDTH_KEY, snapshot.surfaceBlockWidth());
-        if (snapshot.structure().type() != RoadStructureSettings.Type.LEGACY) {
+        if (snapshot.structure().type() != RoadStructureSettings.Type.LEGACY || !snapshot.structure().streetLamps()) {
             tag.putInt("structure_settings", snapshot.structure().serializedId());
         } else if (snapshot.sunkenRoad()) {
             tag.putBoolean("sunken_road", true);
@@ -602,6 +604,9 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
                 ListTag underlay = new ListTag();
                 band.underlayBlockSet().forEach(block -> underlay.add(StringTag.valueOf(block.toString())));
                 bandTag.put(UNDERLAY_BLOCK_SET_KEY, underlay);
+            }
+            if (band.medianTrees() != MedianTrees.OFF) {
+                bandTag.putString(MEDIAN_TREES_KEY, band.medianTrees().serializedName());
             }
             surfaceBands.add(bandTag);
         }
@@ -1008,9 +1013,9 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
             }
             structure = RoadStructureSettings.fromSerializedId(
                     readInt(tag.get("structure_settings"), path + ".structure_settings"));
-            if (structure.type() == RoadStructureSettings.Type.LEGACY
+            if ((structure.type() == RoadStructureSettings.Type.LEGACY && structure.streetLamps())
                     || structure.type() == RoadStructureSettings.Type.AUTOMATIC) {
-                throw malformed(path + ".structure_settings must contain an explicit road type");
+                throw malformed(path + ".structure_settings must contain a concrete road configuration");
             }
         }
         requireExactKeys(tag, presetKeys, path);
@@ -1039,8 +1044,14 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
                 String bandPath = path + ".surface_bands[" + index + "]";
                 boolean hasUnderlay = graphSchemaVersion >= 5 && bandTag.contains(UNDERLAY_BLOCK_SET_KEY);
                 Set<String> bandKeys = graphSchemaVersion >= 3 ? SURFACE_BAND_KEYS : LEGACY_SURFACE_BAND_KEYS;
-                requireExactKeys(bandTag, hasUnderlay ? withKey(bandKeys, UNDERLAY_BLOCK_SET_KEY) : bandKeys,
-                        bandPath);
+                if (hasUnderlay) {
+                    bandKeys = withKey(bandKeys, UNDERLAY_BLOCK_SET_KEY);
+                }
+                Tag treesTag = bandTag.get(MEDIAN_TREES_KEY);
+                if (graphSchemaVersion >= 7 && treesTag != null) {
+                    bandKeys = withKey(bandKeys, MEDIAN_TREES_KEY);
+                }
+                requireExactKeys(bandTag, bandKeys, bandPath);
                 String serializedRole = readString(
                         bandTag.get(ROLE_KEY),
                         bandPath + ".role"
@@ -1072,6 +1083,9 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
                                 bandPath + ".block_set"
                         )
                         : List.of(primaryBlock);
+                MedianTrees trees = treesTag == null ? MedianTrees.OFF
+                        : MedianTrees.fromSerializedName(readString(treesTag, bandPath + ".median_trees"))
+                                .orElseThrow(() -> malformed(bandPath + ".median_trees is unknown"));
                 surfaceBands.add(new RoadSurfaceBand(
                         role,
                         readInt(bandTag.get(WIDTH_KEY), bandPath + ".width"),
@@ -1079,7 +1093,8 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
                         pattern,
                         blockSet,
                         hasUnderlay ? readBlockSet(bandTag.get(UNDERLAY_BLOCK_SET_KEY),
-                                bandPath + ".underlay_block_set") : List.of()
+                                bandPath + ".underlay_block_set") : List.of(),
+                        trees
                 ));
             }
         }

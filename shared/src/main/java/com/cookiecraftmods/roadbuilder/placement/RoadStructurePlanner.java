@@ -192,7 +192,7 @@ public final class RoadStructurePlanner {
             for (int y = position.getY() - 1; y > ground.position().getY(); y--) {
                 BlockPos obstacle = new BlockPos(position.getX(), y, position.getZ());
                 if (!existingRoadPosition.test(obstacle) && !world.hasBlockEntity(obstacle)
-                        && isVegetation(world.blockState(obstacle))
+                        && isVegetation(world.blockState(obstacle)) && !isRoadDecoration(world, obstacle)
                         && !put(targets, surfacePositions, obstacle, Blocks.AIR.defaultBlockState(),
                         maximumAffectedBlocks)) return failure();
             }
@@ -404,6 +404,14 @@ public final class RoadStructurePlanner {
                 world, existingRoadPosition, maximumAffectedBlocks);
     }
 
+    boolean isBarrier(BlockState state) {
+        return state != null && state.is(materials.barrier().getBlock());
+    }
+
+    boolean isBarrierCap(BlockState state) {
+        return state != null && state.is(materials.barrierCap().getBlock());
+    }
+
     boolean isLandscaping(BlockState state) {
         // Junctions can reshape fill, walls, and railings planned for their approaches.
         return state.is(materials.terrainFill().getBlock())
@@ -536,7 +544,7 @@ public final class RoadStructurePlanner {
         return BlockPlacementPlan.create(surface.dimension(), blocks.values());
     }
 
-    private static boolean matchesBandMaterial(BlockState state, RoadSurfaceBand band) {
+    static boolean matchesBandMaterial(BlockState state, RoadSurfaceBand band) {
         return band.blockSet().stream().anyMatch(id -> {
             BlockState material = BuiltInRegistries.BLOCK.get(id).defaultBlockState();
             return state.is(material.getBlock()) || RoadBlockStateFactory.slabCompanion(material)
@@ -1639,7 +1647,7 @@ public final class RoadStructurePlanner {
                 fluidEncountered = true;
                 continue;
             }
-            if (!isSolidTerrain(state)) {
+            if (!isSolidTerrain(state) || isRoadDecoration(world, position)) {
                 continue;
             }
             Ground ground = new Ground(position, true, fluidEncountered);
@@ -1653,6 +1661,10 @@ public final class RoadStructurePlanner {
         );
         cache.put(key, ground);
         return ground;
+    }
+
+    private static boolean isRoadDecoration(PlacementBlockWorld world, BlockPos position) {
+        return world instanceof MaterializationRebuildWorld materialized && materialized.isRoadDecoration(position);
     }
 
     private static boolean isVegetation(BlockState state) {

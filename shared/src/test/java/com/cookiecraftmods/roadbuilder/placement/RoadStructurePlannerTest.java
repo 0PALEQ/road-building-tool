@@ -2,6 +2,7 @@ package com.cookiecraftmods.roadbuilder.placement;
 
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
 
+import com.cookiecraftmods.roadbuilder.geometry.ReferenceGeometry;
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.geometry.StraightGeometry;
 import com.cookiecraftmods.roadbuilder.network.RoadGraphSnapshot;
@@ -14,7 +15,11 @@ import com.cookiecraftmods.roadbuilder.network.RoadSegmentId;
 import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import com.cookiecraftmods.roadbuilder.preset.LaneComponent;
 import com.cookiecraftmods.roadbuilder.preset.LaneTravelDirection;
+import com.cookiecraftmods.roadbuilder.persistence.RoadTreeSchematics;
 import com.cookiecraftmods.roadbuilder.preset.LaneType;
+import com.cookiecraftmods.roadbuilder.preset.MedianTrees;
+import com.cookiecraftmods.roadbuilder.preset.RoadMarkingPattern;
+import com.cookiecraftmods.roadbuilder.preset.RoadMaterialNoise;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceBand;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
 import com.cookiecraftmods.roadbuilder.preset.TrafficHandedness;
@@ -24,6 +29,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CrossCollisionBlock;
+import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -221,6 +227,411 @@ class RoadStructurePlannerTest {
         for (BlockPos position : grassPositions) {
             assertBlock(built, position, Blocks.SMOOTH_STONE);
         }
+    }
+
+    @Test
+    void medianTreesUseBundledVariantsAndKeepSpacingAcrossRoadFragments() {
+        assertEquals(4, RoadTreeSchematics.variants(MedianTrees.BIRCH).size());
+        assertEquals(4, RoadTreeSchematics.variants(MedianTrees.OAK).size());
+        var limits = new ConstructionLimits(512, 131072);
+        var planner = new RoadMaterializationPlanner();
+        MapWorld world = new MapWorld(64);
+        var road = RoadId.create();
+        var start = RoadNodeId.create();
+        var middle = RoadNodeId.create();
+        var end = RoadNodeId.create();
+        List<RoadSegment> segments = List.of(
+                segmentWithMedian(road, start, middle, 0.5, 31.5, 3, MedianTrees.MIXED),
+                segmentWithMedian(road, middle, end, 31.5, 63.5, 3, MedianTrees.MIXED));
+        var build = planner.planRoadsForJunctions(Level.OVERWORLD, segments, world, position -> false, limits);
+        var placed = success(build.withDecorations(List.of(), limits));
+        assertEquals(Set.of(new BlockPos(20, 65, 2), new BlockPos(40, 65, 2), new BlockPos(60, 65, 2)),
+                medianTrunks(placed));
+        assertBlock(placed, new BlockPos(20, 65, 2), Blocks.BIRCH_WOOD);
+        assertBlock(placed, new BlockPos(40, 65, 2), Blocks.OAK_WOOD);
+
+        var junction = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(new BlockPos(40, 64, 2), Blocks.GRAY_CONCRETE.defaultBlockState())));
+        var withJunction = success(build.withDecorations(List.of(junction), limits));
+        assertEquals(Set.of(new BlockPos(20, 65, 2), new BlockPos(60, 65, 2)), medianTrunks(withJunction));
+
+        for (RoadSegment segment : List.of(
+                segmentWithMedian(road, start, end, 0.5, 63.5, 2, MedianTrees.OAK),
+                segmentWithMedian(road, start, end, 0.5, 63.5, 3, MedianTrees.OFF))) {
+            assertTrue(medianTrunks(success(planner.plan(
+                    Level.OVERWORLD, List.of(segment), world, position -> false, limits))).isEmpty());
+        }
+    }
+
+    @Test
+    void doubleLampsFollowTheCenterMedianAndAlternateWithTrees() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var grass = MinecraftIds.id("minecraft", "grass_block");
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, asphalt);
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 64, 10.5), new RoadPoint(63.5, 64, 10.5));
+        for (MedianTrees trees : List.of(MedianTrees.OFF, MedianTrees.OAK)) {
+            var median = new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 3,
+                    grass, RoadMarkingPattern.CONTINUOUS, List.of(grass), List.of(), trees);
+            BlockPlacementPlan plan = lampRoad(List.of(pavement, median, pavement), geometry,
+                    RoadStructureSettings.BASIC, 64);
+            var distances = trees == MedianTrees.OFF ? List.of(15, 30, 45, 60) : List.of(10, 30, 50);
+            assertEquals(distances.stream().map(x -> new BlockPos(x, 65, 10))
+                    .collect(java.util.stream.Collectors.toSet()), lampBases(plan));
+            for (int x : distances) {
+                assertBlock(plan, new BlockPos(x, 70, 6), Blocks.LIGHT);
+                assertBlock(plan, new BlockPos(x, 70, 14), Blocks.LIGHT);
+            }
+            if (trees == MedianTrees.OAK) {
+                assertEquals(Set.of(new BlockPos(20, 65, 10), new BlockPos(40, 65, 10), new BlockPos(60, 65, 10)),
+                        medianTrunks(plan));
+                assertTreeRotation(plan);
+            }
+        }
+        var treedMedian = new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 3,
+                grass, RoadMarkingPattern.CONTINUOUS, List.of(grass), List.of(), MedianTrees.OAK);
+        var noLamps = lampRoad(List.of(pavement, treedMedian, pavement), geometry,
+                RoadStructureSettings.BASIC.withStreetLamps(false), 64);
+        assertTrue(lampBases(noLamps).isEmpty());
+        assertEquals(Set.of(new BlockPos(20, 65, 10), new BlockPos(40, 65, 10), new BlockPos(60, 65, 10)),
+                medianTrunks(noLamps));
+
+        var viaduct = new RoadStructureSettings(RoadStructureSettings.Type.VIADUCT, false,
+                RoadStructureSettings.QuaySide.NONE);
+        var elevated = lampRoad(List.of(pavement, treedMedian, pavement), geometry, viaduct, 50);
+        assertEquals(Set.of(new BlockPos(15, 65, 10), new BlockPos(30, 65, 10),
+                new BlockPos(45, 65, 10), new BlockPos(60, 65, 10)), lampBases(elevated));
+        assertTrue(medianTrunks(elevated).isEmpty());
+    }
+
+    private static void assertTreeRotation(BlockPlacementPlan plan) {
+        List<List<PlannedBlock>> variants = RoadTreeSchematics.variants(MedianTrees.OAK);
+        Set<Rotation> seen = new HashSet<>();
+        Set<PlannedBlock> actual = new HashSet<>(plan.blocks());
+        for (BlockPos trunk : medianTrunks(plan)) {
+            int variant = RoadMaterialNoise.sampleIndex(trunk.getX(), trunk.getY(), trunk.getZ(), variants.size());
+            Rotation[] rotations = Rotation.values();
+            Rotation rotation = rotations[RoadMaterialNoise.sampleIndex(
+                    trunk.getX(), trunk.getY() + 1, trunk.getZ(), rotations.length)];
+            seen.add(rotation);
+            for (PlannedBlock block : variants.get(variant)) {
+                BlockPos rotated = trunk.offset(block.position().rotate(rotation));
+                assertTrue(actual.contains(new PlannedBlock(rotated, block.targetState().rotate(rotation))));
+            }
+        }
+        assertTrue(seen.size() > 1);
+    }
+
+    @Test
+    void roadsideLampsFaceInwardAndSideMedianLampsUseTheOuterBlockAndBothArms() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var sidewalk = new RoadSurfaceBand(RoadSurfaceRole.SIDEWALK, 2, MinecraftIds.id("minecraft", "stone"));
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, asphalt);
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 64, 10.5), new RoadPoint(40.5, 64, 10.5));
+        var plain = lampRoad(List.of(sidewalk, pavement, sidewalk), geometry, RoadStructureSettings.BASIC, 64);
+        assertEquals(Set.of(new BlockPos(15, 65, 6), new BlockPos(30, 65, 6),
+                new BlockPos(8, 65, 14), new BlockPos(23, 65, 14), new BlockPos(38, 65, 14)), lampBases(plain));
+        assertBlock(plain, new BlockPos(15, 70, 9), Blocks.LIGHT);
+        assertBlock(plain, new BlockPos(23, 70, 11), Blocks.LIGHT);
+
+        var verge = new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 3, MinecraftIds.id("minecraft", "grass_block"));
+        var withVerges = lampRoad(List.of(sidewalk, verge, pavement, verge, sidewalk), geometry,
+                RoadStructureSettings.BASIC, 64);
+        assertEquals(Set.of(new BlockPos(15, 65, 6), new BlockPos(30, 65, 6),
+                new BlockPos(8, 65, 14), new BlockPos(23, 65, 14), new BlockPos(38, 65, 14)), lampBases(withVerges));
+        assertBlock(withVerges, new BlockPos(15, 70, 2), Blocks.LIGHT);
+        assertBlock(withVerges, new BlockPos(15, 70, 10), Blocks.LIGHT);
+        assertBlock(withVerges, new BlockPos(23, 70, 10), Blocks.LIGHT);
+        assertBlock(withVerges, new BlockPos(23, 70, 18), Blocks.LIGHT);
+    }
+
+    @Test
+    void grassWinsOverConcreteWithinTheSameMedian() {
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, MinecraftIds.id("minecraft", "gray_concrete"));
+        var grass = new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 3, MinecraftIds.id("minecraft", "grass_block"));
+        var concrete = new RoadSurfaceBand(RoadSurfaceRole.CONCRETE_MEDIAN, 2, MinecraftIds.id("minecraft", "smooth_stone"));
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 64, 10.5), new RoadPoint(35.5, 64, 10.5));
+        var centered = lampRoad(List.of(pavement, concrete, grass, concrete, pavement), geometry,
+                RoadStructureSettings.BASIC, 64);
+        assertEquals(Set.of(new BlockPos(15, 65, 10), new BlockPos(30, 65, 10)), lampBases(centered));
+        assertBlock(centered, new BlockPos(15, 70, 6), Blocks.LIGHT);
+        assertBlock(centered, new BlockPos(15, 70, 14), Blocks.LIGHT);
+
+        var outside = lampRoad(List.of(grass, concrete, pavement, concrete, grass), geometry,
+                RoadStructureSettings.BASIC, 64);
+        assertEquals(Set.of(new BlockPos(15, 65, 4), new BlockPos(30, 65, 4),
+                new BlockPos(15, 65, 16), new BlockPos(30, 65, 16)), lampBases(outside));
+    }
+
+    @Test
+    void lampsMountOnWideConcreteMediansAndSkipOneBlockDividers() {
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, MinecraftIds.id("minecraft", "gray_concrete"));
+        var sidewalk = new RoadSurfaceBand(RoadSurfaceRole.SIDEWALK, 2, MinecraftIds.id("minecraft", "stone"));
+        var concrete = MinecraftIds.id("minecraft", "smooth_stone");
+        var wide = new RoadSurfaceBand(RoadSurfaceRole.CONCRETE_MEDIAN, 2, concrete);
+        var narrow = new RoadSurfaceBand(RoadSurfaceRole.CONCRETE_MEDIAN, 1, concrete);
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 64, 10.5), new RoadPoint(35.5, 64, 10.5));
+        var outside = lampRoad(List.of(sidewalk, wide, pavement, narrow, sidewalk), geometry,
+                RoadStructureSettings.BASIC, 64);
+        assertEquals(Set.of(new BlockPos(15, 65, 8), new BlockPos(30, 65, 8),
+                new BlockPos(8, 65, 16), new BlockPos(23, 65, 16)), lampBases(outside));
+        assertBlock(outside, new BlockPos(15, 70, 4), Blocks.LIGHT);
+        assertBlock(outside, new BlockPos(15, 70, 12), Blocks.LIGHT);
+        assertBlock(outside, new BlockPos(8, 70, 12), Blocks.LIGHT);
+
+        var centered = lampRoad(List.of(pavement, narrow, pavement), geometry,
+                RoadStructureSettings.BASIC, 64);
+        assertEquals(Set.of(new BlockPos(15, 65, 6), new BlockPos(30, 65, 6),
+                new BlockPos(8, 65, 14), new BlockPos(23, 65, 14)), lampBases(centered));
+    }
+
+    @Test
+    void diagonalLampsRotateTheSuppliedSchematicsTowardTheRoad() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var grass = MinecraftIds.id("minecraft", "grass_block");
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 6, asphalt);
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 64, 0.5), new RoadPoint(24.5, 64, 24.5));
+        var single = lampRoad(List.of(pavement, pavement), geometry, RoadStructureSettings.BASIC, 64);
+        assertEquals(4, lampBases(single).size());
+        for (BlockPos base : lampBases(single)) {
+            int inward = base.getX() > base.getZ() ? 1 : -1;
+            assertBlock(single, base.offset(-4 * inward, 5, 4 * inward), Blocks.LIGHT);
+        }
+
+        var median = new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 3, grass);
+        var doubled = lampRoad(List.of(pavement, median, pavement), geometry, RoadStructureSettings.BASIC, 64);
+        assertEquals(2, lampBases(doubled).size());
+        for (BlockPos base : lampBases(doubled)) {
+            assertBlock(doubled, base.offset(4, 5, -4), Blocks.LIGHT);
+            assertBlock(doubled, base.offset(-4, 5, 4), Blocks.LIGHT);
+        }
+    }
+
+    @Test
+    void lampsMountOnBothStructuralRailings() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 11, asphalt);
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 64, 10.5), new RoadPoint(35.5, 64, 10.5));
+        for (var type : List.of(RoadStructureSettings.Type.SOLID_BASE, RoadStructureSettings.Type.VIADUCT)) {
+            var structure = new RoadStructureSettings(type, false, RoadStructureSettings.QuaySide.NONE);
+            BlockPlacementPlan plan = lampRoad(List.of(pavement), geometry, structure, 50);
+            assertEquals(Set.of(new BlockPos(15, 65, 4), new BlockPos(30, 65, 4),
+                    new BlockPos(15, 65, 16), new BlockPos(30, 65, 16)), lampBases(plan));
+            assertBlock(plan, new BlockPos(14, 65, 4), Blocks.IRON_BARS);
+            assertBlock(plan, new BlockPos(16, 65, 16), Blocks.IRON_BARS);
+        }
+    }
+
+    @Test
+    void lampsStandOnBothSlopesOfEmbankmentsAndOpenCuts() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 11, asphalt);
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 64, 10.5), new RoadPoint(35.5, 64, 10.5));
+        for (var plan : List.of(
+                lampRoad(List.of(pavement), geometry, RoadStructureSettings.BASIC, 61),
+                lampRoad(List.of(pavement), geometry, RoadStructureSettings.BASIC.withSunkenRoad(true), 68))) {
+            Set<BlockPos> poles = plan.blocks().stream()
+                    .filter(block -> block.targetState().is(Blocks.NETHER_BRICK_FENCE))
+                    .map(block -> new BlockPos(block.position().getX(), 0, block.position().getZ()))
+                    .collect(java.util.stream.Collectors.toSet());
+            assertEquals(Set.of(new BlockPos(15, 0, 4), new BlockPos(30, 0, 4),
+                    new BlockPos(15, 0, 16), new BlockPos(30, 0, 16)), poles);
+        }
+    }
+
+    @Test
+    void existingRoadLampsYieldToConnectionsAndMinimumClearanceOverpasses() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 11, asphalt);
+        var narrow = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, asphalt);
+        var limits = new ConstructionLimits(512, 131072);
+        var planner = new RoadMaterializationPlanner();
+        var committer = new BlockPlanCommitter();
+        var removal = new PlacementRemovalService();
+        var oldRoad = lampRoad(List.of(pavement),
+                new StraightGeometry(new RoadPoint(0.5, 64, 10.5), new RoadPoint(47.5, 64, 10.5)),
+                RoadStructureSettings.BASIC, 64);
+        var affectedLamp = oldRoad.blocks().stream().filter(block ->
+                block.position().getX() == 15 && block.position().getY() > 64 && block.position().getZ() < 10).toList();
+        assertFalse(affectedLamp.isEmpty());
+
+        for (int height : List.of(64, 64 + RoadOverpassPlanner.MINIMUM_FREE_HEIGHT + 1, 80)) {
+            var world = new MapWorld(64);
+            var ledger = new PlacementOwnershipLedger(Level.OVERWORLD);
+            assertInstanceOf(PlacementCommitResult.Success.class, committer.commitOwned(
+                    RoadMaterializationOwner.segment(RoadSegmentId.create()), oldRoad, world, ledger));
+
+            var structure = height == 64 ? RoadStructureSettings.BASIC.withSunkenRoad(true)
+                    : new RoadStructureSettings(RoadStructureSettings.Type.VIADUCT, false, RoadStructureSettings.QuaySide.NONE);
+            var connection = lampSegment(List.of(narrow),
+                    new StraightGeometry(new RoadPoint(15.5, height, -4.5), new RoadPoint(15.5, height, 10.5)),
+                    structure.withStreetLamps(false));
+            var plan = success(planner.plan(Level.OVERWORLD, List.of(connection), world, ledger, limits));
+            PlacementOperationId id = PlacementOperationId.create();
+            assertInstanceOf(PlacementCommitResult.Success.class, committer.commit(id, plan, world, ledger));
+
+            for (PlannedBlock old : affectedLamp) {
+                assertEquals(height == 80, world.blockState(old.position()).is(old.targetState().getBlock()),
+                        "lamp at " + old.position() + " under road at height " + height);
+            }
+            assertTrue(world.blockState(new BlockPos(30, 65, 4)).is(Blocks.POLISHED_BLACKSTONE));
+            assertTrue(world.blockState(new BlockPos(30, 65, 16)).is(Blocks.POLISHED_BLACKSTONE));
+            assertTrue(world.blockState(new BlockPos(15, 64, 10)).is(Blocks.GRAY_CONCRETE));
+
+            assertInstanceOf(PlacementRemovalResult.Success.class, removal.remove(id, RemovalMode.SAFE, world, ledger));
+            for (PlannedBlock old : affectedLamp) {
+                assertEquals(old.targetState(), world.blockState(old.position()));
+            }
+        }
+    }
+
+    @Test
+    void overpassesRemoveWholeMedianTreesOnlyWhenTheTreesInterfere() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, asphalt);
+        var grass = new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 3, MinecraftIds.id("minecraft", "grass_block"));
+        var lowerRoad = lampRoad(List.of(pavement, grass, pavement),
+                new StraightGeometry(new RoadPoint(0.5, 64, 10.5), new RoadPoint(47.5, 64, 10.5)),
+                RoadStructureSettings.BASIC.withStreetLamps(false), 64);
+        var limits = new ConstructionLimits(512, 131072);
+        var planner = new RoadMaterializationPlanner();
+        var committer = new BlockPlanCommitter();
+        int minimumHeight = 64 + RoadOverpassPlanner.MINIMUM_FREE_HEIGHT + 1;
+        for (MedianTrees species : List.of(MedianTrees.BIRCH, MedianTrees.OAK)) {
+            List<PlannedBlock> template = RoadTreeSchematics.variants(species).stream()
+                    .max(java.util.Comparator.comparingInt(List::size)).orElseThrow();
+            var affectedTree = rotatedTree(template, new BlockPos(20, 65, 10));
+            var neighboringTree = rotatedTree(template, new BlockPos(40, 65, 10));
+            int canopyX = affectedTree.stream().mapToInt(block -> block.position().getX()).max().orElseThrow();
+            assertTrue(canopyX > 22, "the viaduct should clip the canopy without crossing the trunk");
+            var originalBlocks = new ArrayList<>(lowerRoad.blocks());
+            originalBlocks.addAll(affectedTree);
+            originalBlocks.addAll(neighboringTree);
+            var plantedRoad = BlockPlacementPlan.create(Level.OVERWORLD, originalBlocks);
+
+            for (int height : List.of(minimumHeight, 92)) {
+                var world = new MapWorld(64);
+                var ledger = new PlacementOwnershipLedger(Level.OVERWORLD);
+                assertInstanceOf(PlacementCommitResult.Success.class, committer.commitOwned(
+                        RoadMaterializationOwner.segment(RoadSegmentId.create()), plantedRoad, world, ledger));
+                var viaduct = new RoadStructureSettings(RoadStructureSettings.Type.VIADUCT, false,
+                        RoadStructureSettings.QuaySide.NONE).withStreetLamps(false);
+                var crossing = lampSegment(List.of(pavement),
+                        new StraightGeometry(new RoadPoint(canopyX + 0.5, height, -4.5),
+                                new RoadPoint(canopyX + 0.5, height, 26.5)),
+                        viaduct);
+                var plan = success(planner.plan(Level.OVERWORLD, List.of(crossing), world, ledger, limits));
+                PlacementOperationId id = PlacementOperationId.create();
+                assertInstanceOf(PlacementCommitResult.Success.class, committer.commit(id, plan, world, ledger));
+
+                for (PlannedBlock block : affectedTree) {
+                    assertEquals(height > minimumHeight, world.blockState(block.position()).is(block.targetState().getBlock()),
+                            species + " tree at " + block.position() + " under road at height " + height);
+                }
+                for (PlannedBlock block : neighboringTree) {
+                    assertEquals(block.targetState(), world.blockState(block.position()));
+                }
+                assertTrue(world.blockState(new BlockPos(20, 64, 10)).is(Blocks.GRASS_BLOCK));
+
+                assertInstanceOf(PlacementRemovalResult.Success.class,
+                        new PlacementRemovalService().remove(id, RemovalMode.SAFE, world, ledger));
+                for (PlannedBlock block : affectedTree) {
+                    assertEquals(block.targetState(), world.blockState(block.position()));
+                }
+            }
+        }
+    }
+
+    private static List<PlannedBlock> rotatedTree(List<PlannedBlock> template, BlockPos trunk) {
+        Rotation rotation = Rotation.CLOCKWISE_90;
+        return template.stream().map(block -> new PlannedBlock(
+                trunk.offset(block.position().rotate(rotation)), block.targetState().rotate(rotation))).toList();
+    }
+
+    @Test
+    void touchingOneLampBlockInAJunctionRemovesTheWholeLampAndKeepsPlayerEdits() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 11, asphalt);
+        var world = new MapWorld(64);
+        var ledger = new PlacementOwnershipLedger(Level.OVERWORLD);
+        var oldRoad = lampRoad(List.of(pavement),
+                new StraightGeometry(new RoadPoint(0.5, 64, 10.5), new RoadPoint(35.5, 64, 10.5)),
+                RoadStructureSettings.BASIC, 64);
+        assertInstanceOf(PlacementCommitResult.Success.class, new BlockPlanCommitter().commitOwned(
+                RoadMaterializationOwner.segment(RoadSegmentId.create()), oldRoad, world, ledger));
+
+        var lampBase = new BlockPos(15, 65, 4);
+        var editedPart = lampBase.above(2);
+        var touchingLight = new BlockPos(15, 70, 8);
+        assertTrue(world.blockState(touchingLight).is(Blocks.LIGHT));
+        world.setBlockState(editedPart, Blocks.DIAMOND_BLOCK.defaultBlockState());
+
+        var worldView = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of());
+        var limits = new ConstructionLimits(512, 131072);
+        var approach = lampSegment(List.of(pavement),
+                new StraightGeometry(new RoadPoint(0.5, 64, -20.5), new RoadPoint(6.5, 64, -20.5)),
+                RoadStructureSettings.BASIC.withStreetLamps(false));
+        var roads = new RoadMaterializationPlanner().planRoadsForJunctions(
+                Level.OVERWORLD, List.of(approach), worldView, worldView::isMaterializedRoadPosition, limits);
+        var junction = BlockPlacementPlan.create(Level.OVERWORLD, List.of(
+                new PlannedBlock(touchingLight, Blocks.AIR.defaultBlockState())));
+        BlockPlacementPlan approachPlan = success(roads.withDecorations(List.of(junction), limits));
+        for (PlannedBlock old : oldRoad.blocks()) {
+            BlockPos position = old.position();
+            if (position.getX() == 15 && position.getY() > 64 && position.getZ() < 10
+                    && !position.equals(touchingLight) && !position.equals(editedPart)) {
+                assertBlock(approachPlan, position, Blocks.AIR);
+            }
+        }
+        assertFalse(approachPlan.positions().contains(editedPart));
+        assertFalse(approachPlan.positions().contains(new BlockPos(30, 65, 4)));
+    }
+
+    private static BlockPlacementPlan lampRoad(List<RoadSurfaceBand> bands,
+            ReferenceGeometry geometry, RoadStructureSettings structure, int groundY) {
+        return success(new RoadMaterializationPlanner().plan(
+                Level.OVERWORLD, List.of(lampSegment(bands, geometry, structure)),
+                new MapWorld(groundY), position -> false, new ConstructionLimits(512, 131072)));
+    }
+
+    private static RoadSegment lampSegment(List<RoadSurfaceBand> bands,
+            ReferenceGeometry geometry, RoadStructureSettings structure) {
+        int width = bands.stream().mapToInt(RoadSurfaceBand::width).sum();
+        var lane = new LaneComponent(LaneType.VEHICLE, 1, 0, LaneTravelDirection.FORWARD);
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var snapshot = new RoadPresetSnapshot(width, asphalt, List.of(lane), bands).withStructure(structure);
+        return RoadSegment.path(RoadSegmentId.create(), RoadId.create(), RoadNodeId.create(),
+                RoadNodeId.create(), geometry, asphalt, 1, snapshot, TrafficHandedness.RHT, List.of(RoadLaneId.create()));
+    }
+
+    private static Set<BlockPos> lampBases(BlockPlacementPlan plan) {
+        return plan.blocks().stream()
+                .filter(block -> block.position().getY() == 65 && block.targetState().is(Blocks.POLISHED_BLACKSTONE))
+                .map(PlannedBlock::position)
+                .collect(java.util.stream.Collectors.toSet());
+    }
+
+    private static Set<BlockPos> medianTrunks(BlockPlacementPlan plan) {
+        return plan.blocks().stream()
+                .filter(block -> block.position().getY() == 65
+                        && (block.targetState().is(Blocks.OAK_WOOD) || block.targetState().is(Blocks.BIRCH_WOOD)))
+                .map(PlannedBlock::position)
+                .collect(java.util.stream.Collectors.toSet());
+    }
+
+    private static RoadSegment segmentWithMedian(RoadId road, RoadNodeId start, RoadNodeId end,
+            double startX, double endX, int width, MedianTrees trees) {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var grass = MinecraftIds.id("minecraft", "grass_block");
+        var bands = List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, asphalt),
+                new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, width,
+                        grass, RoadMarkingPattern.CONTINUOUS, List.of(grass), List.of(), trees));
+        var lane = new LaneComponent(LaneType.VEHICLE, 3, -width / 2.0, LaneTravelDirection.FORWARD);
+        var preset = new RoadPresetSnapshot(3 + width, asphalt, List.of(lane), bands)
+                .withStructure(RoadStructureSettings.BASIC);
+        var geometry = new StraightGeometry(new RoadPoint(startX, 64, 1), new RoadPoint(endX, 64, 1));
+        return RoadSegment.straight(RoadSegmentId.create(), road, start, end, geometry,
+                MinecraftIds.id("roadbuilder", "median_trees"), 1, preset,
+                TrafficHandedness.RHT, List.of(RoadLaneId.create()));
     }
 
     @Test

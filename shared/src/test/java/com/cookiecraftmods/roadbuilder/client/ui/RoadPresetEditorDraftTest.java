@@ -7,6 +7,7 @@ import com.cookiecraftmods.roadbuilder.preset.LaneTravelDirection;
 import com.cookiecraftmods.roadbuilder.preset.LaneType;
 import com.cookiecraftmods.roadbuilder.preset.RoadMarkingPattern;
 import com.cookiecraftmods.roadbuilder.preset.RoadPreset;
+import com.cookiecraftmods.roadbuilder.preset.MedianTrees;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceBand;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
 import com.cookiecraftmods.roadbuilder.preset.RoadClassification;
@@ -369,7 +370,7 @@ class RoadPresetEditorDraftTest {
                 RoadPresetEditorComponent.Kind.GRASS_MEDIAN,
                 2,
                 draft.materialPalette().grassMedianBlock()
-        ));
+        ).withMedianTrees(MedianTrees.BIRCH));
         draft.addComponent(RoadPresetEditorComponent.inheritedSurface(
                 RoadPresetEditorComponent.Kind.CONCRETE_MEDIAN,
                 1,
@@ -388,6 +389,12 @@ class RoadPresetEditorDraftTest {
                         .map(RoadSurfaceBand::role)
                         .toList()
         );
+        var encoded = RoadPreset.CODEC.encodeStart(com.mojang.serialization.JsonOps.INSTANCE, built)
+                .result().orElseThrow();
+        var decoded = RoadPreset.CODEC.parse(com.mojang.serialization.JsonOps.INSTANCE, encoded)
+                .result().orElseThrow();
+        var median = new RoadPresetEditorDraft(decoded).components().get(1);
+        assertEquals(MedianTrees.BIRCH, median.withWidth(3).medianTrees());
     }
 
     @Test

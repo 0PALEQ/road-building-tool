@@ -1,6 +1,7 @@
 package com.cookiecraftmods.roadbuilder.placement;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.CarpetBlock;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ArrayList;
@@ -12,10 +13,11 @@ import java.util.Objects;
 import java.util.function.Supplier;
 
 public final class BlockPlanCommitter {
-        private static final Comparator<PlannedBlock> SAFE_WRITE_ORDER =
-            Comparator.comparingInt(
-                    (PlannedBlock block) -> block.position().getY()
-            ).reversed();
+    // Carpet drops during neighbor updates when its supporting block has not been placed yet.
+    private static final Comparator<PlannedBlock> SAFE_WRITE_ORDER =
+            Comparator.comparing((PlannedBlock block) -> block.targetState().getBlock() instanceof CarpetBlock)
+                    .thenComparing(Comparator.comparingInt(
+                            (PlannedBlock block) -> block.position().getY()).reversed());
 
     private final Supplier<PlacementOperationId> operationIds;
 

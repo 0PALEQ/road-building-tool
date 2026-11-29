@@ -154,7 +154,7 @@ public final class StraightRoadPlacementEndpoint {
         ServerLevelPlacementBlockWorld world = new ServerLevelPlacementBlockWorld(
                 player.serverLevel()
         );
-        var classificationWorld = new MaterializationRebuildWorld(world, ledger, List.of(), existingNetwork);
+        var classificationWorld = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), existingNetwork);
         graphMutation = graph.withTunnelPortals(graphMutation, classificationWorld,
                 classificationWorld::isMaterializedRoadPosition);
         if (graphMutation.allUpsertedSegments().stream().anyMatch(segment ->
@@ -175,10 +175,10 @@ public final class StraightRoadPlacementEndpoint {
                 ledger,
                 limits
         );
-        if (!(plannedRoads.result() instanceof BlockPlanResult.Success clearedRoad)) {
+        if (plannedRoads.result() instanceof BlockPlanResult.Failure failure) {
             return rejected(
                     packet,
-                    mapPlanFailure(((BlockPlanResult.Failure) plannedRoads.result()).code())
+                    mapPlanFailure(failure.code())
             );
         }
 
@@ -196,11 +196,16 @@ public final class StraightRoadPlacementEndpoint {
         } catch (IntersectionPlanningFailure failure) {
             return rejected(packet, mapPlanFailure(failure.code()));
         }
+        BlockPlanResult decorated = plannedRoads.withDecorations(intersectionPlans.values(), limits);
+        if (decorated instanceof BlockPlanResult.Failure failure) {
+            return rejected(packet, mapPlanFailure(failure.code()));
+        }
+        BlockPlacementPlan roadPlan = ((BlockPlanResult.Success) decorated).plan();
         List<com.cookiecraftmods.roadbuilder.placement.LayeredBlockPlan>
                 materializationPlans = new ArrayList<>();
         materializationPlans.add(new
                 com.cookiecraftmods.roadbuilder.placement.LayeredBlockPlan(
-                clearedRoad.plan(),
+                roadPlan,
                 com.cookiecraftmods.roadbuilder.placement.MaterialLayer.SEGMENT_SURFACE,
                 "segment",
                 "proposed"

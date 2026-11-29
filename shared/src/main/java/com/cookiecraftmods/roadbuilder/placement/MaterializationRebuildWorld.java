@@ -26,6 +26,7 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
     private final PlacementOwnershipLedger ledger;
     private final Set<PlacementOperationId> removedIds;
     private final RoadGraphSnapshot network;
+    private final RoadDecorationLookup roadDecorations;
     private final Map<RoadMaterializationOwner, Set<ResourceLocation>> usedEmbankmentMaterials = new HashMap<>();
     private final Map<BlockPos, BlockState> restoredStates = new HashMap<>();
     private Map<Long, Integer> restorationHeights;
@@ -37,10 +38,29 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
 
     public MaterializationRebuildWorld(PlacementBlockWorld world,
             PlacementOwnershipLedger ledger, Collection<PlacementOperationId> removedIds, RoadGraphSnapshot network) {
+        this(world, ledger, removedIds, network,
+                world instanceof MaterializationRebuildWorld view && view.roadDecorations != null);
+    }
+
+    private MaterializationRebuildWorld(PlacementBlockWorld world,
+            PlacementOwnershipLedger ledger, Collection<PlacementOperationId> removedIds,
+            RoadGraphSnapshot network, boolean clearRoadDecorations) {
         this.world = java.util.Objects.requireNonNull(world, "world");
         this.ledger = java.util.Objects.requireNonNull(ledger, "ledger");
         this.removedIds = Set.copyOf(removedIds);
         this.network = network;
+        this.roadDecorations = clearRoadDecorations ? new RoadDecorationLookup(this::retainedLayer, this::blockState) : null;
+    }
+
+    public static MaterializationRebuildWorld forRoadConstruction(PlacementBlockWorld world,
+            PlacementOwnershipLedger ledger, Collection<PlacementOperationId> removedIds) {
+        return forRoadConstruction(world, ledger, removedIds,
+                world instanceof MaterializationRebuildWorld view ? view.network : null);
+    }
+
+    public static MaterializationRebuildWorld forRoadConstruction(PlacementBlockWorld world,
+            PlacementOwnershipLedger ledger, Collection<PlacementOperationId> removedIds, RoadGraphSnapshot network) {
+        return new MaterializationRebuildWorld(world, ledger, removedIds, network, true);
     }
 
     @Override
@@ -107,7 +127,18 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
         if (layer == null || layer.afterState().isAir()) return false;
         BlockState visible = blockState(position);
         return PlacementOwnershipLedger.protectsVisibleRoad(layer.afterState(), visible)
-                && !isEmbankment(layer, visible);
+                && !isEmbankment(layer, visible)
+                && !isRoadDecoration(position);
+    }
+
+    boolean isRoadDecoration(BlockPos position) {
+        return roadDecorations != null && !roadDecorations.decorationAt(position).isEmpty();
+    }
+
+    void collectRoadDecorationRemoval(BlockPos position, Set<BlockPos> removed) {
+        if (roadDecorations != null && !removed.contains(position)) {
+            roadDecorations.collectRemoval(position, removed);
+        }
     }
 
     private boolean isEmbankment(BlockChangeLayer layer, BlockState visible) {

@@ -2,6 +2,7 @@ package com.cookiecraftmods.roadbuilder.client.ui;
 
 import com.cookiecraftmods.roadbuilder.preset.LaneTravelDirection;
 import com.cookiecraftmods.roadbuilder.preset.LaneType;
+import com.cookiecraftmods.roadbuilder.preset.MedianTrees;
 import com.cookiecraftmods.roadbuilder.preset.RoadMarkingPattern;
 import com.cookiecraftmods.roadbuilder.preset.RoadPreset;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceBand;
@@ -18,13 +19,18 @@ public record RoadPresetEditorComponent(
         LaneTravelDirection direction,
         boolean inheritsRoadMaterial,
         List<ResourceLocation> blockSet,
-        List<ResourceLocation> underlayBlockSet
+        List<ResourceLocation> underlayBlockSet,
+        MedianTrees medianTrees
 ) {
     public static final int DEFAULT_LANE_WIDTH = 3;
 
     public RoadPresetEditorComponent {
         Objects.requireNonNull(kind, "kind");
         Objects.requireNonNull(block, "block");
+        Objects.requireNonNull(medianTrees, "medianTrees");
+        if (kind != Kind.GRASS_MEDIAN && medianTrees != MedianTrees.OFF) {
+            throw new IllegalArgumentException("only grass medians may enable trees");
+        }
         blockSet = normalizeBlockSet(block, blockSet);
         underlayBlockSet = List.copyOf(underlayBlockSet);
         if (!underlayBlockSet.isEmpty()) {
@@ -51,6 +57,12 @@ public record RoadPresetEditorComponent(
                     "a double continuous marking is exactly 3 blocks wide"
             );
         }
+    }
+
+    public RoadPresetEditorComponent(Kind kind, int width, ResourceLocation block,
+            LaneTravelDirection direction, boolean inheritsRoadMaterial,
+            List<ResourceLocation> blockSet, List<ResourceLocation> underlayBlockSet) {
+        this(kind, width, block, direction, inheritsRoadMaterial, blockSet, underlayBlockSet, MedianTrees.OFF);
     }
 
     public RoadPresetEditorComponent(Kind kind, int width, ResourceLocation block,
@@ -147,7 +159,12 @@ public record RoadPresetEditorComponent(
 
     public RoadPresetEditorComponent withUnderlayBlockSet(List<ResourceLocation> blocks) {
         return new RoadPresetEditorComponent(kind, width, block, direction,
-                inheritsRoadMaterial, blockSet, blocks);
+                inheritsRoadMaterial, blockSet, blocks, medianTrees);
+    }
+
+    public RoadPresetEditorComponent withMedianTrees(MedianTrees replacement) {
+        return new RoadPresetEditorComponent(kind, width, block, direction,
+                inheritsRoadMaterial, blockSet, underlayBlockSet, replacement);
     }
 
     public boolean hasAdjustableWidth() {
@@ -161,7 +178,7 @@ public record RoadPresetEditorComponent(
                 block,
                 direction,
                 inheritsRoadMaterial,
-                blockSet, underlayBlockSet
+                blockSet, underlayBlockSet, medianTrees
         );
     }
 
@@ -174,7 +191,7 @@ public record RoadPresetEditorComponent(
                 replacementBlock,
                 direction,
                 false,
-                List.of(replacementBlock), underlayBlockSet
+                List.of(replacementBlock), underlayBlockSet, medianTrees
         );
     }
 
@@ -191,7 +208,7 @@ public record RoadPresetEditorComponent(
                 replacementBlocks.get(0),
                 direction,
                 false,
-                replacementBlocks, underlayBlockSet
+                replacementBlocks, underlayBlockSet, medianTrees
         );
     }
 
@@ -204,7 +221,7 @@ public record RoadPresetEditorComponent(
                 roadBlock,
                 direction,
                 true,
-                List.of(roadBlock), underlayBlockSet
+                List.of(roadBlock), underlayBlockSet, medianTrees
         );
     }
 
@@ -221,7 +238,7 @@ public record RoadPresetEditorComponent(
                 roadBlocks.get(0),
                 direction,
                 true,
-                roadBlocks, underlayBlockSet
+                roadBlocks, underlayBlockSet, medianTrees
         );
     }
 
@@ -239,7 +256,7 @@ public record RoadPresetEditorComponent(
                 block,
                 replacementDirection,
                 inheritsRoadMaterial,
-                blockSet, underlayBlockSet
+                blockSet, underlayBlockSet, medianTrees
         );
     }
 
@@ -249,7 +266,7 @@ public record RoadPresetEditorComponent(
                 width,
                 block,
                 kind.markingPattern(),
-                blockSet, underlayBlockSet
+                blockSet, underlayBlockSet, medianTrees
         );
     }
 

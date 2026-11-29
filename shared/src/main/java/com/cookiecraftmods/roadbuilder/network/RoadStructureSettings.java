@@ -2,10 +2,15 @@ package com.cookiecraftmods.roadbuilder.network;
 
 import java.util.Objects;
 
-public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quaySide) {
+public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quaySide, boolean streetLamps) {
+    private static final int STREET_LAMPS_DISABLED = 0x40;
     public static final RoadStructureSettings LEGACY = legacy(false);
     public static final RoadStructureSettings BASIC = new RoadStructureSettings(Type.BASIC, false, QuaySide.NONE);
     public static final RoadStructureSettings AUTOMATIC = new RoadStructureSettings(Type.AUTOMATIC, false, QuaySide.NONE);
+
+    public RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quaySide) {
+        this(type, sunkenRoad, quaySide, true);
+    }
 
     public RoadStructureSettings {
         Objects.requireNonNull(type, "type");
@@ -23,14 +28,18 @@ public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quay
     }
 
     public RoadStructureSettings withSunkenRoad(boolean enabled) {
-        return new RoadStructureSettings(type, enabled, quaySide);
+        return new RoadStructureSettings(type, enabled, quaySide, streetLamps);
+    }
+
+    public RoadStructureSettings withStreetLamps(boolean enabled) {
+        return new RoadStructureSettings(type, sunkenRoad, quaySide, enabled);
     }
 
     public RoadStructureSettings reversed() {
         return switch (quaySide) {
             case NONE -> this;
-            case LEFT -> new RoadStructureSettings(type, sunkenRoad, QuaySide.RIGHT);
-            case RIGHT -> new RoadStructureSettings(type, sunkenRoad, QuaySide.LEFT);
+            case LEFT -> new RoadStructureSettings(type, sunkenRoad, QuaySide.RIGHT, streetLamps);
+            case RIGHT -> new RoadStructureSettings(type, sunkenRoad, QuaySide.LEFT, streetLamps);
         };
     }
 
@@ -39,13 +48,13 @@ public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quay
             throw new IllegalArgumentException("expected an automatic request and a concrete road type");
         }
         return selected == Type.BASIC
-                ? new RoadStructureSettings(selected, sunkenRoad, quaySide)
-                : new RoadStructureSettings(selected, false, QuaySide.NONE);
+                ? new RoadStructureSettings(selected, sunkenRoad, quaySide, streetLamps)
+                : new RoadStructureSettings(selected, false, QuaySide.NONE, streetLamps);
     }
 
     public int serializedId() {
         // Keep the two values used by the former Sunken Road boolean readable.
-        return switch (type) {
+        int typeId = switch (type) {
             case LEGACY -> sunkenRoad ? 1 : 0;
             case BASIC -> 16 + quaySide.ordinal() * 2 + (sunkenRoad ? 1 : 0);
             case VIADUCT -> 22;
@@ -53,20 +62,23 @@ public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quay
             case TUNNEL -> 24;
             case AUTOMATIC -> 32 + quaySide.ordinal() * 2 + (sunkenRoad ? 1 : 0);
         };
+        return streetLamps ? typeId : typeId | STREET_LAMPS_DISABLED;
     }
 
     public static RoadStructureSettings fromSerializedId(int id) {
-        return switch (id) {
-            case 0, 1 -> legacy(id == 1);
+        int typeId = id & ~STREET_LAMPS_DISABLED;
+        RoadStructureSettings settings = switch (typeId) {
+            case 0, 1 -> legacy(typeId == 1);
             case 16, 17, 18, 19, 20, 21 ->
-                    new RoadStructureSettings(Type.BASIC, (id & 1) == 1, QuaySide.values()[(id - 16) / 2]);
+                    new RoadStructureSettings(Type.BASIC, (typeId & 1) == 1, QuaySide.values()[(typeId - 16) / 2]);
             case 22 -> new RoadStructureSettings(Type.VIADUCT, false, QuaySide.NONE);
             case 23 -> new RoadStructureSettings(Type.SOLID_BASE, false, QuaySide.NONE);
             case 24 -> new RoadStructureSettings(Type.TUNNEL, false, QuaySide.NONE);
             case 32, 33, 34, 35, 36, 37 ->
-                    new RoadStructureSettings(Type.AUTOMATIC, (id & 1) == 1, QuaySide.values()[(id - 32) / 2]);
+                    new RoadStructureSettings(Type.AUTOMATIC, (typeId & 1) == 1, QuaySide.values()[(typeId - 32) / 2]);
             default -> throw new IllegalArgumentException("invalid road structure settings " + id);
         };
+        return typeId == id ? settings : settings.withStreetLamps(false);
     }
 
     public enum Type {

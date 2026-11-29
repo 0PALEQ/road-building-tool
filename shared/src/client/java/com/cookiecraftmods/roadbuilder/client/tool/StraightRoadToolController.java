@@ -94,6 +94,7 @@ public final class StraightRoadToolController {
     private CursorTargetResult cursorResult = CursorTargetResult.failure(CursorTargetProblem.NO_WORLD);
     private CursorTarget startTarget;
     private boolean sunkenRoad;
+    private boolean streetLamps = true;
     private RoadStructureSettings.Type structureType = RoadStructureSettings.Type.AUTOMATIC;
     private RoadStructureSettings.QuaySide quaySide = RoadStructureSettings.QuaySide.NONE;
     private boolean preserveReplacementType = true;
@@ -321,6 +322,10 @@ public final class StraightRoadToolController {
         );
     }
 
+    public void setStreetLamps(boolean enabled) {
+        streetLamps = enabled;
+    }
+
     public void setSnapSettings(RoadSnapSettings settings) {
         if (!snapSettings.equals(settings)) {
             snapSettings = Objects.requireNonNull(settings, "settings");
@@ -455,7 +460,7 @@ public final class StraightRoadToolController {
     private RoadStructureSettings selectedStructure() {
         boolean basic = allowsTerrainOptions();
         return new RoadStructureSettings(structureType, basic && sunkenRoad,
-                basic ? quaySide : RoadStructureSettings.QuaySide.NONE);
+                basic ? quaySide : RoadStructureSettings.QuaySide.NONE, streetLamps);
     }
 
     private void cycleStructureType() {
@@ -2569,7 +2574,8 @@ public final class StraightRoadToolController {
                         preset.id(),
                         preset.revision()
                 ).withStructure(preserveReplacementType
-                        ? hoveredRemovalSegment.presetSnapshot().structure() : selectedStructure()))) {
+                        ? hoveredRemovalSegment.presetSnapshot().structure().withStreetLamps(streetLamps)
+                        : selectedStructure()))) {
             showTransient(
                     client,
                     Component.translatable("message.roadbuilder.server_unsupported")

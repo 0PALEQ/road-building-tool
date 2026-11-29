@@ -5,6 +5,7 @@ import com.cookiecraftmods.roadbuilder.networking.PresetDeleteIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.PresetSaveIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.PresetSaveResultCode;
 import com.cookiecraftmods.roadbuilder.networking.PresetSaveResultS2CPacket;
+import com.cookiecraftmods.roadbuilder.preset.MedianTrees;
 import com.cookiecraftmods.roadbuilder.preset.RoadCategory;
 import com.cookiecraftmods.roadbuilder.preset.RoadClass;
 import com.cookiecraftmods.roadbuilder.preset.RoadClassification;
@@ -457,6 +458,19 @@ public final class RoadPresetEditorScreen extends RoadBuilderScreen {
             y = addComponentMaterialControl(content, y, RoadSurfaceRole.PAVEMENT,
                     selected.underlayBlockSet().isEmpty(), draft.underlayBlockSet(selected),
                     () -> draft.replaceComponent(componentIndex, selected.withUnderlayBlockSet(List.of())));
+        }
+        if (selected.kind() == RoadPresetEditorComponent.Kind.GRASS_MEDIAN) {
+            y = addText(content, y, Component.translatable(KEY + "median_trees"), false) + 3;
+            MedianTrees current = selected.medianTrees();
+            MedianTrees[] options = MedianTrees.values();
+            RoadTextButton trees = addButton(new UiRectangle(content.x(), y, content.width(), 20),
+                    Component.translatable(KEY + "median_trees." + current.serializedName()),
+                    RoadTextButton.Style.NORMAL, canMutate(),
+                    () -> replaceSelectedComponent(selected.withMedianTrees(
+                            options[(current.ordinal() + 1) % options.length])));
+            trees.setTooltip(Tooltip.create(Component.translatable(KEY + "median_trees_hint",
+                    MedianTrees.MINIMUM_WIDTH)));
+            y += 27;
         }
         List<UiRectangle> moves = columns(content.x(), y, content.width(), 20, 2, 3);
         addButton(moves.get(0), Component.translatable(KEY + "move_left"),

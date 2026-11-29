@@ -145,7 +145,10 @@ public final class RoadClearancePlanner {
                     if (height == 0) continue;
                     break;
                 }
-                if (state.isAir()) continue;
+                if (state.isAir()
+                        || world instanceof MaterializationRebuildWorld materialized && materialized.isRoadDecoration(pos)) {
+                    continue;
+                }
                 if (!isVegetation(state)) {
                     // Only excavations already authorized by the road may be crossed.
                     if (height == 0 || (planned != null && planned.targetState().isAir())) continue;

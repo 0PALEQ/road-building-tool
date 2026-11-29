@@ -19,7 +19,7 @@ import static com.cookiecraftmods.roadbuilder.config.JsonConfigIO.number;
 public final class RoadBuilderClientPreferencesLoader {
     public static final String FILE_NAME = "roadbuilder-client.json";
 
-    private static final Set<String> LEGACY_KEYS = Set.of(
+    private static final Set<String> V2_KEYS = Set.of(
             "schema_version",
             "invert_horizontal_movement",
             "invert_horizontal_mouse_drag",
@@ -30,18 +30,15 @@ public final class RoadBuilderClientPreferencesLoader {
             "snap_grid_enabled",
             "snap_tangent_enabled"
     );
-    private static final Set<String> EXPECTED_KEYS = Set.of(
-            "schema_version",
-            "invert_horizontal_movement",
-            "invert_horizontal_mouse_drag",
-            "invert_vertical_mouse_drag",
-            "snap_range",
-            "snap_grid_spacing",
-            "snap_priority",
-            "snap_grid_enabled",
-            "snap_tangent_enabled",
-            "guideline_range"
-    );
+    private static final Set<String> V3_KEYS = withKey(V2_KEYS, "guideline_range");
+    private static final Set<String> V4_KEYS = withKey(V3_KEYS, "street_lamps");
+
+    private static Set<String> withKey(Set<String> keys, String key) {
+        var extended = new java.util.HashSet<>(keys);
+        extended.add(key);
+        return Set.copyOf(extended);
+    }
+
     private RoadBuilderClientPreferencesLoader() {
     }
 
@@ -96,15 +93,14 @@ public final class RoadBuilderClientPreferencesLoader {
 
     static RoadBuilderClientPreferences decode(JsonObject root) {
         int schemaVersion = integer(root, "schema_version");
-        if (schemaVersion == 2) {
-            JsonConfigIO.requireExactKeys(root, LEGACY_KEYS);
-        } else {
-            JsonConfigIO.requireExactKeys(root, EXPECTED_KEYS);
-        }
+        JsonConfigIO.requireExactKeys(root, switch (schemaVersion) {
+            case 2 -> V2_KEYS;
+            case 3 -> V3_KEYS;
+            case 4 -> V4_KEYS;
+            default -> throw new IllegalArgumentException("Unsupported client preference schema version " + schemaVersion);
+        });
         return new RoadBuilderClientPreferences(
-                schemaVersion == 2
-                        ? RoadBuilderClientPreferences.CURRENT_SCHEMA_VERSION
-                        : schemaVersion,
+                RoadBuilderClientPreferences.CURRENT_SCHEMA_VERSION,
                 bool(root, "invert_horizontal_movement"),
                 bool(root, "invert_horizontal_mouse_drag"),
                 bool(root, "invert_vertical_mouse_drag"),
@@ -115,7 +111,8 @@ public final class RoadBuilderClientPreferencesLoader {
                 bool(root, "snap_tangent_enabled"),
                 schemaVersion == 2
                         ? RoadBuilderClientPreferences.DEFAULTS.guidelineRange()
-                        : number(root, "guideline_range")
+                        : number(root, "guideline_range"),
+                schemaVersion < 4 || bool(root, "street_lamps")
         );
     }
 
@@ -150,6 +147,7 @@ public final class RoadBuilderClientPreferencesLoader {
                 preferences.snapTangentEnabled()
         );
         root.addProperty("guideline_range", preferences.guidelineRange());
+        root.addProperty("street_lamps", preferences.streetLamps());
 
         JsonConfigIO.writeAtomic(path, FILE_NAME, root);
     }

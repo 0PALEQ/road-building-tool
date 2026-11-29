@@ -358,7 +358,7 @@ public final class RoadPresetEditorDraft {
                     band.blockSet(),
                     null,
                     source.materialPalette()
-            ).withUnderlayBlockSet(band.underlayBlockSet()));
+            ).withUnderlayBlockSet(band.underlayBlockSet()).withMedianTrees(band.medianTrees()));
             cursor = end;
         }
 

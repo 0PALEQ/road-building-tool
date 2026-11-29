@@ -26,6 +26,7 @@ import com.cookiecraftmods.roadbuilder.preset.LaneTravelDirection;
 import com.cookiecraftmods.roadbuilder.preset.LaneType;
 import com.cookiecraftmods.roadbuilder.preset.RoadPreset;
 import com.cookiecraftmods.roadbuilder.preset.RoadMarkingPattern;
+import com.cookiecraftmods.roadbuilder.preset.MedianTrees;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceBand;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
 import com.cookiecraftmods.roadbuilder.preset.TrafficHandedness;
@@ -199,6 +200,30 @@ class RoadBuilderNetworkSavedDataTest {
         assertFalse(reloaded.isDirty());
         assertEquals(expected, reloaded.graph().snapshot());
         assertEquals(saved, reloaded.save(new CompoundTag()));
+    }
+
+    @Test
+    void medianTreesAndLampOptOutSurviveSnapshotSynchronizationAndWorldSave() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var grass = MinecraftIds.id("minecraft", "grass_block");
+        var preset = new RoadPreset(RoadPreset.CURRENT_SCHEMA_VERSION, 1, 6.0, asphalt,
+                List.of(new LaneComponent(LaneType.VEHICLE, 3, -1.5, LaneTravelDirection.FORWARD)),
+                List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, asphalt),
+                        new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 3, grass,
+                                RoadMarkingPattern.CONTINUOUS, List.of(grass), List.of(), MedianTrees.OAK)));
+        var data = RoadBuilderNetworkSavedData.create(Level.OVERWORLD);
+        data.graph().applyNetworkMutation(data.graph().prepareRoadNetwork(
+                new StraightGeometry(new RoadPoint(0.5, 64, 0.5), new RoadPoint(40.5, 64, 0.5)),
+                PRESET_ID, preset, TrafficHandedness.RHT, RoadStructureSettings.LEGACY.withStreetLamps(false)));
+        assertFalse(data.graph().snapshot().segments().values().iterator().next().presetSnapshot().structure().streetLamps());
+        var snapshot = data.graph().snapshot();
+        var saved = data.save(new CompoundTag());
+        var loaded = RoadBuilderNetworkSavedData.load(Level.OVERWORLD, saved);
+        assertEquals(snapshot, loaded.graph().snapshot());
+
+        var packet = com.cookiecraftmods.roadbuilder.networking.RoadGraphSnapshotS2CPacket.current(snapshot);
+        assertEquals(snapshot, com.cookiecraftmods.roadbuilder.networking.RoadGraphSnapshotS2CPacket
+                .decode(packet.encode()).snapshot());
     }
 
     @Test

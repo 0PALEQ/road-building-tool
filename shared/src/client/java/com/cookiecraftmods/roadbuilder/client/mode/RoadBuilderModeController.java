@@ -30,6 +30,7 @@ public final class RoadBuilderModeController {
         straightRoadTool = new StraightRoadToolController(
                 clientPreferences.snapSettings()
         );
+        straightRoadTool.setStreetLamps(clientPreferences.streetLamps());
         cameraController = new CityBuilderCameraController(
                 clientPreferences
         );
@@ -50,6 +51,7 @@ public final class RoadBuilderModeController {
     public void applyPreferences(RoadBuilderClientPreferences preferences) {
         cameraController.setPreferences(preferences);
         straightRoadTool.setSnapSettings(preferences.snapSettings());
+        straightRoadTool.setStreetLamps(preferences.streetLamps());
     }
 
     public Optional<CityBuilderCameraPose> cameraPose(Entity focusEntity, float partialTick) {

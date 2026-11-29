@@ -5,10 +5,14 @@ import com.cookiecraftmods.roadbuilder.network.RoadSegment;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -35,7 +39,7 @@ public final class RoadMaterializationPlanner {
             ResourceKey<Level> dimension,
             PreparedRoadNetworkMutation mutation,
             PlacementBlockWorld world, PlacementOwnershipLedger ledger, ConstructionLimits limits) {
-        return planRoads(dimension, mutation, world, ledger, limits, false).result();
+        return planRoads(dimension, mutation, world, ledger, limits, false).withDecorations(List.of(), limits);
     }
 
     public PlannedRoads planRoadsForJunctions(
@@ -45,13 +49,22 @@ public final class RoadMaterializationPlanner {
         return planRoads(dimension, mutation, world, ledger, limits, true);
     }
 
+    public PlannedRoads planRoadsForJunctions(
+            ResourceKey<Level> dimension, List<RoadSegment> segments,
+            PlacementBlockWorld world, Predicate<BlockPos> existingRoadPosition, ConstructionLimits limits
+    ) {
+        return plan(dimension, segments, world, existingRoadPosition, limits, false);
+    }
+
     private PlannedRoads planRoads(
             ResourceKey<Level> dimension,
             PreparedRoadNetworkMutation mutation,
             PlacementBlockWorld world, PlacementOwnershipLedger ledger, ConstructionLimits limits,
             boolean protectJunctionApproaches) {
-        var replaced = replacedOperations(mutation, dimension, ledger, limits);
-        var planningWorld = new MaterializationRebuildWorld(world, ledger, replaced);
+        // A topology-only split retains the existing blocks and their physical clearance constraints.
+        var replaced = mutation.rebuildsExistingGeometry()
+                ? replacedOperations(mutation, dimension, ledger, limits) : List.<PlacementOperationId>of();
+        var planningWorld = MaterializationRebuildWorld.forRoadConstruction(world, ledger, replaced);
         var segments = replaced.isEmpty() ? mutation.placedSegments() : mutation.materializedSegments();
         return plan(dimension, segments, planningWorld,
                 planningWorld::isMaterializedRoadPosition, limits, protectJunctionApproaches);
@@ -136,7 +149,7 @@ public final class RoadMaterializationPlanner {
             PlacementOwnershipLedger ledger,
             ConstructionLimits limits
     ) {
-        var planningWorld = new MaterializationRebuildWorld(world, ledger, List.of());
+        var planningWorld = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of());
         return plan(dimension, segments, planningWorld, planningWorld::isMaterializedRoadPosition, limits);
     }
 
@@ -147,7 +160,7 @@ public final class RoadMaterializationPlanner {
             Predicate<BlockPos> existingRoadPosition,
             ConstructionLimits limits
     ) {
-        return plan(dimension, segments, world, existingRoadPosition, limits, false).result();
+        return plan(dimension, segments, world, existingRoadPosition, limits, false).withDecorations(List.of(), limits);
     }
 
     private PlannedRoads plan(
@@ -263,10 +276,58 @@ public final class RoadMaterializationPlanner {
             protectedPositions = BlockPositionSets.nonAirTargets(plan, block ->
                     surfacePositions.contains(block.position()) || !structurePlanner.isLandscaping(block.targetState()));
         }
-        return new PlannedRoads(new BlockPlanResult.Success(plan), protectedPositions);
+        var decorationPlacement = new RoadDecorationPlacement(plan, mergedSurface, world, existingRoadPosition);
+        List<RoadDecoration> decorations = new ArrayList<>(MedianTreePlanner.plan(decorationPlacement, segments));
+        decorations.addAll(new StreetLampPlanner(decorationPlacement, structurePlanner).plan(segments));
+        return new PlannedRoads(new BlockPlanResult.Success(plan), protectedPositions, List.copyOf(decorations),
+                world instanceof MaterializationRebuildWorld materialized ? materialized : null);
     }
 
-    public record PlannedRoads(BlockPlanResult result, Set<BlockPos> protectedPositions) {}
+    public record PlannedRoads(BlockPlanResult result, Set<BlockPos> protectedPositions,
+            List<RoadDecoration> decorations, MaterializationRebuildWorld world) {
+        private PlannedRoads(BlockPlanResult result, Set<BlockPos> protectedPositions) {
+            this(result, protectedPositions, List.of(), null);
+        }
+
+        public BlockPlanResult withDecorations(Collection<BlockPlacementPlan> junctions, ConstructionLimits limits) {
+            if (!(result instanceof BlockPlanResult.Success success)) {
+                return result;
+            }
+
+            BlockPlacementPlan plan = success.plan();
+            Set<BlockPos> junctionPositions = new HashSet<>();
+            junctions.forEach(junction -> junctionPositions.addAll(junction.positions()));
+            Set<BlockPos> decorationRemoval = new HashSet<>();
+            if (world != null) {
+                plan.blocks().forEach(block -> world.collectRoadDecorationRemoval(block.position(), decorationRemoval));
+                junctionPositions.forEach(position -> world.collectRoadDecorationRemoval(position, decorationRemoval));
+            }
+            if (decorations.isEmpty() && decorationRemoval.isEmpty()) {
+                return result;
+            }
+            Map<BlockPos, PlannedBlock> targets = new LinkedHashMap<>();
+            plan.blocks().forEach(block -> targets.put(block.position(), block));
+            decorationRemoval.stream().filter(position -> !junctionPositions.contains(position)).forEach(position ->
+                    targets.putIfAbsent(position, new PlannedBlock(position,
+                            Blocks.AIR.defaultBlockState())));
+            Set<BlockPos> occupied = new HashSet<>(junctionPositions);
+            for (RoadDecoration decoration : decorations) {
+                if (occupied.contains(decoration.ground()) || decoration.blocks().stream()
+                        .anyMatch(block -> occupied.contains(block.position()))) {
+                    continue;
+                }
+                occupied.add(decoration.ground());
+                decoration.blocks().forEach(block -> {
+                    occupied.add(block.position());
+                    targets.put(block.position(), block);
+                });
+            }
+            if (targets.size() > limits.maximumAffectedBlocks()) {
+                return new BlockPlanResult.Failure(BlockPlanFailureCode.BLOCK_LIMIT_EXCEEDED);
+            }
+            return new BlockPlanResult.Success(BlockPlacementPlan.create(plan.dimension(), targets.values()));
+        }
+    }
 
     private record SegmentSurface(
             RoadSegment segment,

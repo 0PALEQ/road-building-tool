@@ -175,7 +175,7 @@ public final class RoadPathPlacementEndpoint {
 
         ServerLevelPlacementBlockWorld world =
                 new ServerLevelPlacementBlockWorld(player.serverLevel());
-        var classificationWorld = new MaterializationRebuildWorld(world, ledger, List.of(), existingNetwork);
+        var classificationWorld = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), existingNetwork);
         try {
             mutation = graph.withPlannedStructures(mutation, classificationWorld,
                     classificationWorld::isMaterializedRoadPosition, minimumRoadTypeLength);
@@ -204,8 +204,6 @@ public final class RoadPathPlacementEndpoint {
         if (plannedRoads.result() instanceof BlockPlanResult.Failure failure) {
             return rejected(packet, mapPlanFailure(failure.code()));
         }
-        BlockPlacementPlan roadPlan =
-                ((BlockPlanResult.Success) plannedRoads.result()).plan();
         Map<RoadNodeId, BlockPlacementPlan> junctionPlans;
         try {
             junctionPlans = prepareJunctionPlans(
@@ -220,6 +218,11 @@ public final class RoadPathPlacementEndpoint {
         } catch (JunctionPlanningFailure failure) {
             return rejected(packet, mapPlanFailure(failure.code()));
         }
+        BlockPlanResult decorated = plannedRoads.withDecorations(junctionPlans.values(), limits);
+        if (decorated instanceof BlockPlanResult.Failure failure) {
+            return rejected(packet, mapPlanFailure(failure.code()));
+        }
+        BlockPlacementPlan roadPlan = ((BlockPlanResult.Success) decorated).plan();
         List<com.cookiecraftmods.roadbuilder.placement.LayeredBlockPlan>
                 materializationPlans = new ArrayList<>();
         materializationPlans.add(new

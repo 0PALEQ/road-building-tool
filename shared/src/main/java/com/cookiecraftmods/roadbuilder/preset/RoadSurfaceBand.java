@@ -14,7 +14,8 @@ public record RoadSurfaceBand(
         ResourceLocation block,
         RoadMarkingPattern pattern,
         List<ResourceLocation> blockSet,
-        List<ResourceLocation> underlayBlockSet
+        List<ResourceLocation> underlayBlockSet,
+        MedianTrees medianTrees
 ) {
     private static final Codec<Serialized> SERIALIZED_CODEC =
             RecordCodecBuilder.create(instance -> instance.group(
@@ -32,7 +33,9 @@ public record RoadSurfaceBand(
                             .forGetter(Serialized::blockSet),
                     ResourceLocation.CODEC.listOf()
                             .optionalFieldOf("underlay_block_set", List.of())
-                            .forGetter(Serialized::underlayBlockSet)
+                            .forGetter(Serialized::underlayBlockSet),
+                    MedianTrees.CODEC.optionalFieldOf("median_trees", MedianTrees.OFF)
+                            .forGetter(Serialized::medianTrees)
             ).apply(instance, Serialized::new));
 
     public static final Codec<RoadSurfaceBand> CODEC = SERIALIZED_CODEC.comapFlatMap(
@@ -43,9 +46,17 @@ public record RoadSurfaceBand(
                     band.block,
                     band.pattern,
                     band.blockSet,
-                    band.underlayBlockSet
+                    band.underlayBlockSet,
+                    band.medianTrees
             )
     );
+
+    public RoadSurfaceBand(
+            RoadSurfaceRole role, int width, ResourceLocation block, RoadMarkingPattern pattern,
+            List<ResourceLocation> blockSet, List<ResourceLocation> underlayBlockSet
+    ) {
+        this(role, width, block, pattern, blockSet, underlayBlockSet, MedianTrees.OFF);
+    }
 
     public RoadSurfaceBand(
             RoadSurfaceRole role, int width, ResourceLocation block,
@@ -75,6 +86,10 @@ public record RoadSurfaceBand(
         Objects.requireNonNull(role, "role");
         Objects.requireNonNull(block, "block");
         Objects.requireNonNull(pattern, "pattern");
+        Objects.requireNonNull(medianTrees, "medianTrees");
+        if (role != RoadSurfaceRole.GRASS_MEDIAN && medianTrees != MedianTrees.OFF) {
+            throw new IllegalArgumentException("only grass medians may enable trees");
+        }
         blockSet = normalizeBlockSet(block, blockSet);
         underlayBlockSet = List.copyOf(underlayBlockSet);
         if (!underlayBlockSet.isEmpty()) {
@@ -108,7 +123,7 @@ public record RoadSurfaceBand(
     }
 
     public RoadSurfaceBand withUnderlayBlockSet(List<ResourceLocation> blocks) {
-        return new RoadSurfaceBand(role, width, block, pattern, blockSet, blocks);
+        return new RoadSurfaceBand(role, width, block, pattern, blockSet, blocks, medianTrees);
     }
 
     private static DataResult<RoadSurfaceBand> decode(Serialized serialized) {
@@ -119,7 +134,8 @@ public record RoadSurfaceBand(
                     serialized.block,
                     serialized.pattern,
                     serialized.blockSet,
-                    serialized.underlayBlockSet
+                    serialized.underlayBlockSet,
+                    serialized.medianTrees
             ));
         } catch (IllegalArgumentException | NullPointerException exception) {
             return DataResult.error(exception::getMessage);
@@ -132,7 +148,8 @@ public record RoadSurfaceBand(
             ResourceLocation block,
             RoadMarkingPattern pattern,
             List<ResourceLocation> blockSet,
-            List<ResourceLocation> underlayBlockSet
+            List<ResourceLocation> underlayBlockSet,
+            MedianTrees medianTrees
     ) {
     }
 

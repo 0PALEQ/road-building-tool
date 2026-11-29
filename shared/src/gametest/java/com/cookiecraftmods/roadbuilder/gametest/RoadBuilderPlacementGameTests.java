@@ -777,11 +777,15 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
         var packet = com.cookiecraftmods.roadbuilder.networking.RoadPathIntentC2SPacket.current(
                 UUID.randomUUID(), level.dimension().location(), presetId, testPresetRevision(presetId),
                 com.cookiecraftmods.roadbuilder.networking.RoadPathIntentC2SPacket.PathType.STRAIGHT,
-                List.of(source.start(), source.end())).withParallelOffset(12);
+                List.of(source.start(), source.end())).withParallelOffset(12)
+                .withStructure(com.cookiecraftmods.roadbuilder.network.RoadStructureSettings.AUTOMATIC.withStreetLamps(false));
         var result = endpoint.handle(packet, player, ledger, graph, null);
         helper.assertTrue(result.resultCode() == PlacementResultCode.ACCEPTED, "parallel pair should be accepted: " + result.resultCode());
         helper.assertTrue(graph.revision() == 1 && graph.snapshot().segments().size() == 2,
                 "one placement should publish both road segments at one revision");
+        helper.assertTrue(graph.snapshot().segments().values().stream().noneMatch(segment ->
+                        segment.presetSnapshot().structure().streetLamps()),
+                "both roads should retain the player's street lamp setting after automatic type selection");
         helper.assertTrue(graph.snapshot().segments().values().stream().anyMatch(segment ->
                         segment.referenceGeometry().start().equals(parallel.end())
                                 && segment.referenceGeometry().end().equals(parallel.start())),
@@ -792,6 +796,73 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
                         "both road surfaces must be materialized");
             }
         }
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, timeoutTicks = 100)
+    public void connectingRoadRemovesTheWholeObstructingStreetLamp(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos start = helper.absolutePos(new BlockPos(4, 30, 4));
+        BlockPos fork = start.offset(15, 0, 0);
+        ResourceLocation preset = MinecraftIds.id("roadbuilder", "two_way");
+        int revision = testPresetRevision(preset);
+        for (int x = -2; x <= 39; x++) {
+            for (int z = -17; z <= 8; z++) {
+                level.setBlock(start.offset(x, 0, z), Blocks.STONE.defaultBlockState(), UPDATE_FLAGS);
+            }
+        }
+
+        var graph = new RoadGraph(level.dimension());
+        var ledger = new PlacementOwnershipLedger(level.dimension());
+        var player = testPlayer(level, true);
+        player.setPos(start.getX() + 0.5, start.getY() + 1.0, start.getZ() + 0.5);
+        var planner = new com.cookiecraftmods.roadbuilder.placement.RoadPathPlanningService(
+                RoadPresetResources.repository(), new com.cookiecraftmods.roadbuilder.placement.RoadPathPlanner());
+        var endpoint = new com.cookiecraftmods.roadbuilder.networking.RoadPathPlacementEndpoint(
+                planner, ConstructionAuthorizer.creativeOnly(), ConstructionLimits.defaults(),
+                new BlockPlanCommitter(), TrafficHandedness.RHT);
+        var first = com.cookiecraftmods.roadbuilder.networking.RoadPathIntentC2SPacket.current(
+                UUID.randomUUID(), level.dimension().location(), preset, revision,
+                com.cookiecraftmods.roadbuilder.networking.RoadPathIntentC2SPacket.PathType.STRAIGHT,
+                List.of(pointAtBlockCenter(start), pointAtBlockCenter(start.offset(36, 0, 0))))
+                .withStructure(com.cookiecraftmods.roadbuilder.network.RoadStructureSettings.BASIC);
+        var built = endpoint.handle(first, player, ledger, graph, null);
+        helper.assertTrue(built.resultCode() == PlacementResultCode.ACCEPTED,
+                "the lit road should build: " + built.resultCode());
+
+        var originalOperation = ledger.operations().iterator().next();
+        var lamp = originalOperation.positions().stream()
+                .filter(pos -> pos.getX() == fork.getX() && pos.getY() > start.getY() && pos.getZ() < fork.getZ())
+                .filter(pos -> !level.getBlockState(pos).isAir())
+                .map(pos -> new PlannedBlock(pos, level.getBlockState(pos))).toList();
+        helper.assertTrue(lamp.stream().anyMatch(block -> block.targetState().is(Blocks.LIGHT)),
+                "the existing lamp must include an owned light block");
+        var neighbor = originalOperation.positions().stream()
+                .filter(pos -> Math.abs(pos.getX() - fork.getX()) >= 10 && level.getBlockState(pos).is(Blocks.LIGHT))
+                .findFirst();
+        helper.assertTrue(neighbor.isPresent(), "the road should have an unaffected neighboring lamp");
+        var view = com.cookiecraftmods.roadbuilder.placement.MaterializationRebuildWorld.forRoadConstruction(
+                new com.cookiecraftmods.roadbuilder.placement.ServerLevelPlacementBlockWorld(level), ledger, List.of());
+        for (var block : lamp) {
+            helper.assertTrue(!view.isMaterializedRoadPosition(block.position()),
+                    "the lamp block should be recognized before construction: " + block);
+        }
+
+        var branch = com.cookiecraftmods.roadbuilder.networking.RoadPathIntentC2SPacket.current(
+                UUID.randomUUID(), level.dimension().location(), preset, revision,
+                com.cookiecraftmods.roadbuilder.networking.RoadPathIntentC2SPacket.PathType.STRAIGHT,
+                List.of(pointAtBlockCenter(fork.offset(0, 0, -14)), pointAtBlockCenter(fork)))
+                .withStructure(com.cookiecraftmods.roadbuilder.network.RoadStructureSettings.BASIC
+                        .withSunkenRoad(true).withStreetLamps(false));
+        var connection = endpoint.handle(branch, player, ledger, graph, null);
+        helper.assertTrue(connection.resultCode() == PlacementResultCode.ACCEPTED,
+                "a lamp must not block the new junction: " + connection.resultCode());
+        for (var block : lamp) {
+            helper.assertTrue(!level.getBlockState(block.position()).is(block.targetState().getBlock()),
+                    "the junction should remove the entire lamp, including " + block);
+        }
+        helper.assertTrue(level.getBlockState(neighbor.orElseThrow()).is(Blocks.LIGHT),
+                "the neighboring lamp should stay in place");
         helper.succeed();
     }
 
@@ -1794,6 +1865,8 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
                 ledger,
                 graph
         );
+        helper.assertTrue(first.resultCode() == PlacementResultCode.ACCEPTED,
+                "the east-west road should build before checking its headroom: " + first.resultCode());
         helper.assertTrue(
                 level.getBlockState(eastClearanceColumn.above()).isAir()
                         && level.getBlockState(eastClearanceColumn.above(4)).isAir(),

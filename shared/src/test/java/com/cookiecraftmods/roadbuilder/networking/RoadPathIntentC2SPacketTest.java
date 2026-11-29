@@ -49,16 +49,18 @@ class RoadPathIntentC2SPacketTest {
     }
 
     @Test
-    void sunkenModeSurvivesParallelOffsetAndWireRoundTrip() {
+    void constructionOptionsSurviveParallelOffsetAndWireRoundTrip() {
         var packet = RoadPathIntentC2SPacket.current(REQUEST_ID, DIMENSION, PRESET, 1,
                 RoadPathIntentC2SPacket.PathType.STRAIGHT,
                 List.of(new RoadPoint(0, 64, 0), new RoadPoint(30, 64, 0)))
+                .withStructure(com.cookiecraftmods.roadbuilder.network.RoadStructureSettings.LEGACY.withStreetLamps(false))
                 .withSunkenRoad(true).withParallelOffset(8);
         FriendlyByteBuf buffer = PacketByteBufs.create();
         try {
             packet.write(buffer);
             assertEquals(packet, RoadPathIntentC2SPacket.TYPE.read(buffer));
             assertEquals(true, packet.sunkenRoad());
+            assertEquals(false, packet.structure().streetLamps());
         } finally {
             buffer.release();
         }

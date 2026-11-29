@@ -128,7 +128,7 @@ public final class SegmentReplacementEndpoint {
                     .filter(id -> !replacedIds.contains(id))
                     .ifPresent(replacedIds::add);
         }
-        MaterializationRebuildWorld planningWorld = new MaterializationRebuildWorld(
+        MaterializationRebuildWorld planningWorld = MaterializationRebuildWorld.forRoadConstruction(
                 world, ledger, replacedIds, graph.snapshot());
         PreparedSegmentReplacement replacement;
         RoadGraph preparedGraph;
@@ -139,15 +139,15 @@ public final class SegmentReplacementEndpoint {
         } catch (IllegalArgumentException | IllegalStateException invalid) {
             return rejected(packet, PlacementResultCode.MUTATION_FAILED);
         }
-        BlockPlanResult roadResult = new RoadMaterializationPlanner().plan(
+        var plannedRoads = new RoadMaterializationPlanner().planRoadsForJunctions(
                 graph.dimension(),
                 replacement.replacements(),
                 planningWorld,
                 planningWorld::isMaterializedRoadPosition,
                 limits
         );
-        if (!(roadResult instanceof BlockPlanResult.Success road)) {
-            PlacementResultCode code = ((BlockPlanResult.Failure) roadResult).code()
+        if (plannedRoads.result() instanceof BlockPlanResult.Failure failure) {
+            PlacementResultCode code = failure.code()
                     == com.cookiecraftmods.roadbuilder.placement.BlockPlanFailureCode.EXCAVATION_OBSTRUCTED
                     ? PlacementResultCode.WORLD_CONFLICT : PlacementResultCode.CONSTRUCTION_LIMIT_EXCEEDED;
             return rejected(packet, code);
@@ -164,6 +164,10 @@ public final class SegmentReplacementEndpoint {
             return rejected(packet, PlacementResultCode.MUTATION_FAILED);
         }
 
+        BlockPlanResult decorated = plannedRoads.withDecorations(junctions.values(), limits);
+        if (!(decorated instanceof BlockPlanResult.Success road)) {
+            return rejected(packet, PlacementResultCode.CONSTRUCTION_LIMIT_EXCEEDED);
+        }
         List<BlockPlacementPlan> newPlans = new ArrayList<>();
         newPlans.add(road.plan());
         newPlans.addAll(junctions.values());
@@ -269,16 +273,16 @@ public final class SegmentReplacementEndpoint {
                     .filter(id -> !replacedIds.contains(id))
                     .ifPresent(replacedIds::add);
         }
-        MaterializationRebuildWorld planningWorld = new MaterializationRebuildWorld(
+        MaterializationRebuildWorld planningWorld = MaterializationRebuildWorld.forRoadConstruction(
                 world, ledger, replacedIds, graph.snapshot());
-        BlockPlanResult roadResult = new RoadMaterializationPlanner().plan(
+        var plannedRoads = new RoadMaterializationPlanner().planRoadsForJunctions(
                 graph.dimension(),
                 List.of(inversion.replacement()),
                 planningWorld,
                 planningWorld::isMaterializedRoadPosition,
                 limits
         );
-        if (!(roadResult instanceof BlockPlanResult.Success road)) {
+        if (plannedRoads.result() instanceof BlockPlanResult.Failure failure) {
             return rejected(
                     packet,
                     PlacementResultCode.CONSTRUCTION_LIMIT_EXCEEDED
@@ -297,6 +301,10 @@ public final class SegmentReplacementEndpoint {
             return rejected(packet, PlacementResultCode.MUTATION_FAILED);
         }
 
+        BlockPlanResult decorated = plannedRoads.withDecorations(junctions.values(), limits);
+        if (!(decorated instanceof BlockPlanResult.Success road)) {
+            return rejected(packet, PlacementResultCode.CONSTRUCTION_LIMIT_EXCEEDED);
+        }
         List<BlockPlacementPlan> newPlans = new ArrayList<>();
         newPlans.add(road.plan());
         newPlans.addAll(junctions.values());

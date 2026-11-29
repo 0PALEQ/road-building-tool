@@ -40,6 +40,7 @@ import com.cookiecraftmods.roadbuilder.preset.RoadClass;
 import com.cookiecraftmods.roadbuilder.preset.RoadClassification;
 import com.cookiecraftmods.roadbuilder.preset.RoadIntersectionStyle;
 import com.cookiecraftmods.roadbuilder.preset.RoadMarkingPattern;
+import com.cookiecraftmods.roadbuilder.preset.MedianTrees;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceBand;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
 import com.cookiecraftmods.roadbuilder.preset.TrafficHandedness;
@@ -69,6 +70,7 @@ public final class RoadGraphPacketCodecs {
     private static final int FORMAT_V3_MARKER = 0x52424703;
     private static final int FORMAT_V4_MARKER = 0x52424704;
     private static final int FORMAT_V5_MARKER = 0x52424705;
+    private static final int FORMAT_V6_MARKER = 0x52424706;
 
     private static final double MAX_ABSOLUTE_COORDINATE = 30_000_000.0;
     private static final RoadGraphLimits WIRE_LIMITS = new RoadGraphLimits(
@@ -205,7 +207,7 @@ public final class RoadGraphPacketCodecs {
 
     static void writeSnapshot(FriendlyByteBuf buffer, RoadGraphSnapshot snapshot) {
         validateSnapshot(snapshot);
-        buffer.writeVarInt(FORMAT_V5_MARKER);
+        buffer.writeVarInt(FORMAT_V6_MARKER);
         PacketValidation.writeBoundedId(buffer, snapshot.dimension().location());
         buffer.writeVarLong(snapshot.revision());
 
@@ -333,7 +335,7 @@ public final class RoadGraphPacketCodecs {
 
     static void writeDelta(FriendlyByteBuf buffer, RoadGraphDelta delta) {
         validateDelta(delta);
-        buffer.writeVarInt(FORMAT_V5_MARKER);
+        buffer.writeVarInt(FORMAT_V6_MARKER);
         PacketValidation.writeBoundedId(buffer, delta.dimension().location());
         buffer.writeVarLong(delta.baseRevision());
         buffer.writeVarLong(delta.targetRevision());
@@ -545,6 +547,9 @@ public final class RoadGraphPacketCodecs {
             for (ResourceLocation block : band.underlayBlockSet()) {
                 PacketValidation.writeBoundedId(buffer, block);
             }
+            if (band.role() == RoadSurfaceRole.GRASS_MEDIAN) {
+                buffer.writeUtf(band.medianTrees().serializedName(), 8);
+            }
         }
         writeClassification(buffer, preset.classification());
         writeIntersectionStyle(buffer, preset.intersectionStyle());
@@ -633,13 +638,18 @@ public final class RoadGraphPacketCodecs {
                     underlay.add(PacketValidation.readBoundedId(buffer, "surfaceBandUnderlay"));
                 }
             }
+            MedianTrees trees = formatVersion >= 6 && role == RoadSurfaceRole.GRASS_MEDIAN
+                    ? MedianTrees.fromSerializedName(buffer.readUtf(8)).orElseThrow(
+                            () -> new IllegalArgumentException("unknown median trees option"))
+                    : MedianTrees.OFF;
             surfaceBands.add(new RoadSurfaceBand(
                     role,
                     width,
                     block,
                     pattern,
                     blockSet,
-                    underlay
+                    underlay,
+                    trees
             ));
         }
         RoadClassification classification = formatVersion >= 2
@@ -882,6 +892,9 @@ public final class RoadGraphPacketCodecs {
     private static int readFormatVersion(FriendlyByteBuf buffer) {
         int start = buffer.readerIndex();
         int marker = buffer.readVarInt();
+        if (marker == FORMAT_V6_MARKER) {
+            return 6;
+        }
         if (marker == FORMAT_V5_MARKER) {
             return 5;
         }
