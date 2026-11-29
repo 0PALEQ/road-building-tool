@@ -44,6 +44,7 @@ public final class RoadStructurePlanner {
     private static final int MINIMUM_EXPOSED_HEIGHT = 2;
     private static final int MINIMUM_RETAINING_HEIGHT = 5;
     private static final int AT_GRADE_ROAD_GAP = 1;
+    private static final int MAXIMUM_PRESET_RAILING_EDGE_DISTANCE = 2;
     private static final int[][] CARDINAL_DIRECTIONS = {
             {1, 0}, {-1, 0}, {0, 1}, {0, -1}
     };
@@ -347,7 +348,7 @@ public final class RoadStructurePlanner {
             }
         }
         presetBarriers.retainAll(roadSurfacePositions);
-        // An explicit edge railing replaces the automatic outer bridge railing.
+        // A joining span can also put a preset railing beside an automatic one.
         barrierPositions.removeIf(position -> {
             for (int[] direction : CARDINAL_DIRECTIONS) {
                 if (presetBarriers.contains(position.below().offset(
@@ -690,7 +691,7 @@ public final class RoadStructurePlanner {
             Predicate<BlockPos> existingRoadPosition
     ) {
         Set<BlockPos> candidates = new HashSet<>();
-        Set<BlockPos> outerDeckPositions = new HashSet<>();
+        Set<BlockPos> outerEdges = new HashSet<>();
         Set<HorizontalColumn> footprint = new HashSet<>();
         for (BlockPos surface : roadSurfacePositions) {
             footprint.add(new HorizontalColumn(surface.getX(), surface.getZ()));
@@ -715,22 +716,17 @@ public final class RoadStructurePlanner {
                         outer.getX(), outer.getZ()))
                         && !isEndDirection(surface, direction, spans)
                         && (existingLedge || !occupied)) {
-                    outerDeckPositions.add(outer);
+                    outerEdges.add(outer);
                 }
             }
         }
         if (spans.isEmpty()) {
-            candidates.addAll(outerDeckPositions);
+            candidates.addAll(outerEdges);
         } else {
             for (StructureSpan span : spans) {
-                double edgeOffset = (span.roadWidth() + 1) / 2.0;
-                addBarrierPath(candidates, span.geometry(), edgeOffset);
-                if (edgeOffset != 0.0) {
-                    addBarrierPath(candidates, span.geometry(), -edgeOffset);
-                }
+                addAutomaticBarrierPaths(candidates, span);
             }
-            candidates = alignToSurface(candidates, outerDeckPositions);
-            candidates.retainAll(outerDeckPositions);
+            candidates = alignToSurface(candidates, outerEdges);
         }
         candidates.removeIf(position -> !isExposedHorizontalEdge(
                 position,
@@ -740,6 +736,28 @@ public final class RoadStructurePlanner {
         return candidates.stream()
                 .map(BlockPos::above)
                 .collect(java.util.stream.Collectors.toSet());
+    }
+
+    private static void addAutomaticBarrierPaths(Set<BlockPos> candidates, StructureSpan span) {
+        boolean leftRailing = false;
+        boolean rightRailing = false;
+        int column = 0;
+        for (RoadSurfaceBand band : span.surfaceBands()) {
+            int bandEnd = column + band.width();
+            if (band.role() == RoadSurfaceRole.RAILING) {
+                leftRailing |= column <= MAXIMUM_PRESET_RAILING_EDGE_DISTANCE;
+                rightRailing |= span.roadWidth() - bandEnd <= MAXIMUM_PRESET_RAILING_EDGE_DISTANCE;
+            }
+            column = bandEnd;
+        }
+
+        double edgeOffset = (span.roadWidth() + 1) / 2.0;
+        if (!leftRailing) {
+            addBarrierPath(candidates, span.geometry(), edgeOffset);
+        }
+        if (!rightRailing) {
+            addBarrierPath(candidates, span.geometry(), -edgeOffset);
+        }
     }
 
     private static Set<BlockPos> alignToSurface(Set<BlockPos> path, Set<BlockPos> surface) {

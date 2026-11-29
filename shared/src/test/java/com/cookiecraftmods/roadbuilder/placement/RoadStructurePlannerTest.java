@@ -35,6 +35,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -713,6 +714,64 @@ class RoadStructurePlannerTest {
                     new RoadStructurePlanner().addStructures(railingSurface(height, false),
                             new MapWorld(0), spans, position -> false,
                             result.affectedBlockCount() - 1));
+        }
+    }
+
+    @Test
+    void presetRailingWithinTwoBlocksReplacesTheAutomaticRailingOnThatSide() {
+        int width = 9;
+        int height = 9;
+        var geometry = new StraightGeometry(new RoadPoint(0.5, height, 4.5),
+                new RoadPoint(8.5, height, 4.5));
+        var stone = MinecraftIds.id("minecraft", "smooth_stone");
+        var pavement = MinecraftIds.id("minecraft", "gray_concrete");
+        var railing = new RoadSurfaceBand(RoadSurfaceRole.RAILING, 1, stone);
+        var planner = new RoadStructurePlanner();
+
+        for (var type : List.of(RoadStructureSettings.Type.VIADUCT, RoadStructureSettings.Type.BASIC,
+                RoadStructureSettings.Type.SOLID_BASE, RoadStructureSettings.Type.LEGACY)) {
+            boolean quay = type == RoadStructureSettings.Type.BASIC;
+            for (var side : List.of(RoadStructureSettings.QuaySide.LEFT, RoadStructureSettings.QuaySide.RIGHT)) {
+                boolean left = side == RoadStructureSettings.QuaySide.LEFT;
+                var settings = new RoadStructureSettings(type, false,
+                        quay ? side : RoadStructureSettings.QuaySide.NONE);
+                for (int distance = 0; distance <= 3; distance++) {
+                    List<RoadSurfaceBand> bands = new ArrayList<>();
+                    if (distance > 0) {
+                        bands.add(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, distance, pavement));
+                    }
+                    bands.add(railing);
+                    bands.add(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, width - distance - 1, pavement));
+                    if (!left) {
+                        Collections.reverse(bands);
+                    }
+                    int railingZ = left ? distance : width - distance - 1;
+                    var roadSurface = BlockPlacementPlan.create(Level.OVERWORLD,
+                            surface(height, width, 9).blocks().stream()
+                                    .map(block -> block.position().getZ() == railingZ
+                                            ? new PlannedBlock(block.position(), Blocks.SMOOTH_STONE.defaultBlockState())
+                                            : block).toList());
+                    var span = new RoadStructurePlanner.StructureSpan(
+                            geometry, width, bands, settings, null);
+                    var result = success(planner.addStructures(roadSurface, new MapWorld(3),
+                            List.of(span), position -> false, 20_000));
+
+                    assertBlock(result, new BlockPos(4, height + 1, railingZ), Blocks.IRON_BARS);
+                    var outer = new BlockPos(4, height + 1, left ? -1 : width);
+                    if (distance <= 2) {
+                        assertFalse(result.positions().contains(outer), type + " " + side + " at " + distance);
+                    } else {
+                        assertBlock(result, outer, Blocks.IRON_BARS);
+                    }
+                    var opposite = new BlockPos(4, height + 1, left ? width : -1);
+                    if (quay) {
+                        assertFalse(result.positions().contains(opposite));
+                        assertBlock(result, outer.below(3), Blocks.POLISHED_ANDESITE);
+                    } else {
+                        assertBlock(result, opposite, Blocks.IRON_BARS);
+                    }
+                }
+            }
         }
     }
 
