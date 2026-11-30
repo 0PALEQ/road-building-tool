@@ -8,6 +8,8 @@ import com.cookiecraftmods.roadbuilder.geometry.RoadVector;
 import com.cookiecraftmods.roadbuilder.network.RoadNode;
 import com.cookiecraftmods.roadbuilder.network.RoadNodePortResolver;
 import com.cookiecraftmods.roadbuilder.network.RoadSegment;
+import com.cookiecraftmods.roadbuilder.preset.RoadMarkingPattern;
+import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceBand;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
@@ -64,8 +66,8 @@ public final class SmoothRoadTransitionMaterializer {
         RoadSegment narrow = first.presetSnapshot().surfaceBlockWidth()
                 < second.presetSnapshot().surfaceBlockWidth() ? first : second;
         RoadSegment wide = narrow == first ? second : first;
-        CrossSection narrowSection = crossSection(narrow, node);
-        CrossSection wideSection = crossSection(wide, node);
+        CrossSection narrowSection = crossSection(narrow, node, false);
+        CrossSection wideSection = crossSection(wide, node, true);
         Optional<ResolvedRoadSurface> narrowSurface = surface(narrow);
         Optional<ResolvedRoadSurface> wideSurface = surface(wide);
         if (narrowSurface.isEmpty() || wideSurface.isEmpty()) {
@@ -117,7 +119,7 @@ public final class SmoothRoadTransitionMaterializer {
             // on the final sample, which the curve sampler correctly rejects.
             double progress = longitudinalIndex / (double) longitudinalSteps;
             double curveDistance = transitionGeometry.length() * progress;
-            double distanceFromNode = transitionLength * progress;
+
             PathSample sample = transitionGeometry.sample(curveDistance);
             RoadVector outward = sample.tangent();
             RoadVector right = horizontalRight(outward);
@@ -139,13 +141,6 @@ public final class SmoothRoadTransitionMaterializer {
             );
             CrossSection section = progress < 0.5 ? wideSection : narrowSection;
             double verticalLevel = Math.rint(sample.position().y() * 2.0) / 2.0;
-            Map<Column, MarkingColumn> markings = new LinkedHashMap<>();
-            for (MarkingTransition marking : markingTransitions) {
-                Optional<MarkingColumn> selected = marking.column(progress);
-                if (selected.isEmpty()) continue;
-                RoadPoint position = sample.position().add(right.scale(marking.lateralOffset(eased)));
-                markings.put(new Column(floorToInt(position.x()), floorToInt(position.z())), selected.orElseThrow());
-            }
 
             for (int lateralIndex = 0;
                  lateralIndex <= lateralSteps;
@@ -172,11 +167,24 @@ public final class SmoothRoadTransitionMaterializer {
                 boolean targetSidewalk = cellLateral < 0.0
                         ? cellLateral <= -halfWidth + negativeSidewalk
                         : cellLateral >= halfWidth - positiveSidewalk;
-                MarkingColumn marking = markings.get(column);
-                ResolvedRoadSurface.SurfacePlacement target = marking == null
-                        ? section.targetPlacement(cellLateral, halfWidth, targetSidewalk,
-                                blockX, blockZ, verticalLevel)
-                        : marking.targetPlacement(distanceFromNode, blockX, blockZ, verticalLevel);
+                ResolvedRoadSurface.SurfacePlacement target = section.targetPlacement(
+                        cellLateral, halfWidth, targetSidewalk, blockX, blockZ, verticalLevel);
+                if (!targetSidewalk) {
+                    double longitudinalOffset = dx * right.z() - dz * right.x();
+                    double distanceFromNode = Math.max(0.0, Math.min(transitionLength,
+                            transitionLength * progress + longitudinalOffset));
+                    double pathDistance = progress < 0.5
+                            ? wideSection.markingDistance(-distanceFromNode)
+                            : narrowSection.markingDistance(distanceFromNode);
+                    for (MarkingTransition marking : markingTransitions) {
+                        var placement = marking.placement(cellLateral, progress, eased, pathDistance,
+                                blockX, blockZ, verticalLevel);
+                        if (placement != null) {
+                            target = placement;
+                            break;
+                        }
+                    }
+                }
                 cells.put(column, new SurfaceCell(new PlannedBlock(target.position(), target.state()), distanceSquared));
                 if (cells.size() > maximumAffectedBlocks) {
                     return failure(BlockPlanFailureCode.BLOCK_LIMIT_EXCEEDED);
@@ -192,12 +200,14 @@ public final class SmoothRoadTransitionMaterializer {
         ));
     }
 
-    private static CrossSection crossSection(RoadSegment segment, RoadNode node) {
-        List<RoadSurfaceRole> roles = new ArrayList<>(
-                segment.presetSnapshot().surfaceColumnRoles()
-        );
-        if (segment.endNodeId().equals(node.id())) {
+    private static CrossSection crossSection(RoadSegment segment, RoadNode node, boolean intoNode) {
+        boolean nodeAtEnd = segment.endNodeId().equals(node.id());
+        boolean reversed = nodeAtEnd != intoNode;
+        List<RoadSurfaceRole> roles = new ArrayList<>(segment.presetSnapshot().surfaceColumnRoles());
+        List<RoadSurfaceBand> bands = new ArrayList<>(segment.presetSnapshot().surfaceBands());
+        if (reversed) {
             Collections.reverse(roles);
+            Collections.reverse(bands);
         }
         int negativeSidewalk = 0;
         while (negativeSidewalk < roles.size()
@@ -215,7 +225,10 @@ public final class SmoothRoadTransitionMaterializer {
                 negativeSidewalk,
                 positiveSidewalk,
                 null,
-                segment.endNodeId().equals(node.id())
+                reversed,
+                bands,
+                nodeAtEnd,
+                segment.referenceGeometry().length()
         );
     }
 
@@ -288,47 +301,55 @@ public final class SmoothRoadTransitionMaterializer {
             CrossSection wide,
             CrossSection narrow
     ) {
-        List<MarkingColumn> from = wide.markings();
-        List<MarkingColumn> to = narrow.markings();
-        if (from.isEmpty() && to.isEmpty()) {
-            return List.of();
+        List<MarkingBand> from = wide.markings();
+        List<MarkingBand> to = narrow.markings();
+        // Keep the lateral order, prioritizing continuous pairs of double lines.
+        double unmatchedCost = (wide.width() + narrow.width()) * (Math.min(from.size(), to.size()) + 1);
+        double doubleLineCost = unmatchedCost * (from.size() + to.size() + 1);
+        double[][] costs = new double[from.size() + 1][to.size() + 1];
+        for (int i = from.size(); i >= 0; i--) {
+            for (int j = to.size(); j >= 0; j--) {
+                if (i == from.size() && j == to.size()) {
+                    continue;
+                }
+                double skipFrom = i < from.size()
+                        ? skipCost(from.get(i), unmatchedCost, doubleLineCost) + costs[i + 1][j]
+                        : Double.POSITIVE_INFINITY;
+                double skipTo = j < to.size()
+                        ? skipCost(to.get(j), unmatchedCost, doubleLineCost) + costs[i][j + 1]
+                        : Double.POSITIVE_INFINITY;
+                double pair = i < from.size() && j < to.size()
+                        ? matchCost(from.get(i), to.get(j)) + costs[i + 1][j + 1]
+                        : Double.POSITIVE_INFINITY;
+                costs[i][j] = Math.min(pair, Math.min(skipFrom, skipTo));
+            }
         }
-        int count = Math.max(from.size(), to.size());
-        List<MarkingTransition> transitions = new ArrayList<>(count);
-        for (int index = 0; index < count; index++) {
-            MarkingColumn start = proportional(from, index, count);
-            MarkingColumn end = proportional(to, index, count);
-            double startOffset = start == null
-                    ? end.lateralOffset()
-                    : start.lateralOffset();
-            double endOffset = end == null
-                    ? start.lateralOffset()
-                    : end.lateralOffset();
-            transitions.add(new MarkingTransition(
-                    start,
-                    end,
-                    startOffset,
-                    endOffset
-            ));
+        List<MarkingTransition> transitions = new ArrayList<>();
+        int i = 0;
+        int j = 0;
+        while (i < from.size() || j < to.size()) {
+            if (i < from.size() && j < to.size()
+                    && costs[i][j] == matchCost(from.get(i), to.get(j)) + costs[i + 1][j + 1]) {
+                transitions.add(new MarkingTransition(from.get(i++), to.get(j++)));
+            } else if (i < from.size()
+                    && costs[i][j] == skipCost(from.get(i), unmatchedCost, doubleLineCost) + costs[i + 1][j]) {
+                transitions.add(new MarkingTransition(from.get(i++), null));
+            } else {
+                transitions.add(new MarkingTransition(null, to.get(j++)));
+            }
         }
+        // A line ending at the transition must not overwrite a line that continues through it.
+        transitions.sort(java.util.Comparator.comparing(transition -> transition.start() == null || transition.end() == null));
         return List.copyOf(transitions);
     }
 
-    private static MarkingColumn proportional(
-            List<MarkingColumn> columns,
-            int index,
-            int outputCount
-    ) {
-        if (columns.isEmpty()) {
-            return null;
-        }
-        if (columns.size() == 1 || outputCount == 1) {
-            return columns.get(0);
-        }
-        int selected = (int) Math.round(
-                (double) index * (columns.size() - 1) / (outputCount - 1)
-        );
-        return columns.get(selected);
+    private static double skipCost(MarkingBand band, double unmatchedCost, double doubleLineCost) {
+        return band.pattern() == RoadMarkingPattern.DOUBLE_CONTINUOUS ? doubleLineCost : unmatchedCost;
+    }
+
+    private static double matchCost(MarkingBand start, MarkingBand end) {
+        return start.pattern() == end.pattern()
+                ? Math.abs(start.center() - end.center()) : Double.POSITIVE_INFINITY;
     }
 
     private static RoadVector outwardTangent(RoadSegment segment, RoadNode node) {
@@ -367,10 +388,14 @@ public final class SmoothRoadTransitionMaterializer {
             int negativeSidewalkWidth,
             int positiveSidewalkWidth,
             ResolvedRoadSurface surface,
-            boolean reversed
+            boolean reversed,
+            List<RoadSurfaceBand> bands,
+            boolean nodeAtEnd,
+            double roadLength
     ) {
         CrossSection {
             roles = List.copyOf(roles);
+            bands = List.copyOf(bands);
         }
 
         double width() {
@@ -405,68 +430,58 @@ public final class SmoothRoadTransitionMaterializer {
                     negativeSidewalkWidth,
                     positiveSidewalkWidth,
                     Objects.requireNonNull(resolved, "resolved"),
-                    reversed
+                    reversed,
+                    bands,
+                    nodeAtEnd,
+                    roadLength
             );
         }
 
-        List<MarkingColumn> markings() {
-            List<MarkingColumn> markings = new ArrayList<>();
-            for (int index = 0; index < roles.size(); index++) {
-                if (roles.get(index) != RoadSurfaceRole.MARKING) {
-                    continue;
+        double markingDistance(double distanceFromNode) {
+            double referenceDistance = nodeAtEnd ? roadLength - distanceFromNode : distanceFromNode;
+            double period = RoadMarkingPattern.DASH_PERIOD;
+            return referenceDistance - period * Math.floor(referenceDistance / period);
+        }
+
+        List<MarkingBand> markings() {
+            List<MarkingBand> markings = new ArrayList<>();
+            int first = 0;
+            for (RoadSurfaceBand band : bands) {
+                if (band.role() == RoadSurfaceRole.MARKING) {
+                    markings.add(new MarkingBand(first, band.width(), band.pattern(), this));
                 }
-                int surfaceIndex = reversed
-                        ? roles.size() - 1 - index
-                        : index;
-                markings.add(new MarkingColumn(
-                        index + 0.5 - width() / 2.0,
-                        surface,
-                        surfaceIndex
-                ));
+                first += band.width();
             }
             return List.copyOf(markings);
         }
     }
 
-    private record MarkingColumn(
-            double lateralOffset,
-            ResolvedRoadSurface surface,
-            int columnIndex
-    ) {
-        ResolvedRoadSurface.SurfacePlacement targetPlacement(
-                double pathDistance,
-                int blockX,
-                int blockZ,
-                double verticalLevel
-        ) {
-            return surface.targetPlacement(
-                    columnIndex,
-                    pathDistance,
-                    blockX,
-                    blockZ,
-                    verticalLevel
-            );
+    private record MarkingBand(int firstColumn, int width, RoadMarkingPattern pattern, CrossSection section) {
+        double center() {
+            return firstColumn + (width - section.width()) / 2.0;
+        }
+
+        ResolvedRoadSurface.SurfacePlacement placement(double fraction, double pathDistance, int x, int z, double y) {
+            int column = firstColumn + (int) Math.floor(fraction * width);
+            int sourceColumn = section.reversed() ? section.roles().size() - 1 - column : column;
+            return section.surface().targetPlacement(sourceColumn, pathDistance, x, z, y);
         }
     }
 
-    private record MarkingTransition(
-            MarkingColumn start,
-            MarkingColumn end,
-            double startOffset,
-            double endOffset
-    ) {
-        Optional<MarkingColumn> column(double progress) {
-            if (start == null) {
-                return progress < 0.15 ? Optional.empty() : Optional.of(end);
+    private record MarkingTransition(MarkingBand start, MarkingBand end) {
+        ResolvedRoadSurface.SurfacePlacement placement(double lateral, double progress, double eased,
+                double pathDistance, int x, int z, double y) {
+            if ((start == null && progress < 0.7) || (end == null && progress > 0.3)) {
+                return null;
             }
-            if (end == null) {
-                return progress > 0.85 ? Optional.empty() : Optional.of(start);
-            }
-            return Optional.of(progress < 0.5 ? start : end);
-        }
-
-        double lateralOffset(double easedProgress) {
-            return interpolate(startOffset, endOffset, easedProgress);
+            MarkingBand band = progress < 0.5 ? start : end;
+            double center = start == null || end == null
+                    ? band.center() : interpolate(start.center(), end.center(), eased);
+            double width = start == null || end == null
+                    ? band.width() : interpolate(start.width(), end.width(), eased);
+            double fraction = (lateral - center) / width + 0.5;
+            return fraction >= 0.0 && fraction < 1.0
+                    ? band.placement(fraction, pathDistance, x, z, y) : null;
         }
     }
 

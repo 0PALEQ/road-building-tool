@@ -57,6 +57,7 @@ public final class StraightRoadIntersectionMaterializer {
     private static final double CURVED_APPROACH_SAMPLE_SPACING = 0.25;
     private static final double MINIMUM_FILLET_RADIUS = 4.0;
     private static final double MAXIMUM_FILLET_RADIUS = 12.0;
+    private static final double MAXIMUM_ROADWAY_FILLET_RADIUS = 9.0;
     private static final double MAXIMUM_FILLET_TANGENT = 12.0;
     private static final double MAXIMUM_CONFLICT_FILLET_RADIUS = 12.0;
     private static final int MINIMUM_CONNECTED_SIDEWALK_CELLS = 3;
@@ -176,30 +177,21 @@ public final class StraightRoadIntersectionMaterializer {
             );
         }
 
-        var resolved = RoadSurfaceResolver.resolve(List.of(
-                new RoadSurfaceColumn(pavementBlocks, pavementBlocks, RoadMarkingPattern.CONTINUOUS),
-                new RoadSurfaceColumn(sidewalkBlocks, sidewalkBlocks, RoadMarkingPattern.CONTINUOUS)
-        ));
-        if (resolved instanceof RoadSurfaceResolver.Result.Failure failure) {
-            return new BlockPlanResult.Failure(failure.code());
+        JunctionSolveResult solved = new JunctionSolver().solve(node, incidentSegments, definition);
+        Map<RoadSegmentId, Double> trims = new HashMap<>();
+        if (solved instanceof JunctionSolveResult.Success success) {
+            success.approaches().forEach(approach -> trims.put(approach.segment().id(), approach.trimDistance()));
         }
-        ResolvedRoadSurface surface = ((RoadSurfaceResolver.Result.Success) resolved).surface();
-
-        List<Approach> approaches = distinctApproaches(
-                node,
-                incidentSegments
-        );
         boolean auxiliary = !com.cookiecraftmods.roadbuilder.network.AuxiliaryLanePorts
                 .attachments(node.id(), incidentSegments).isEmpty();
         List<Approach> branchApproaches = auxiliary ? distinctApproaches(node,
                 com.cookiecraftmods.roadbuilder.network.AuxiliaryLanePorts
                         .attachments(node.id(), incidentSegments).stream()
-                        .map(attachment -> attachment.branch()).toList()) : List.of();
-        double maximumFootprintRadius = !auxiliary && RoadForkJunction.isFork(
-                node,
-                List.copyOf(incidentSegments)
-        ) ? MAXIMUM_FORK_FOOTPRINT_RADIUS
-                : MAXIMUM_LOCAL_FOOTPRINT_RADIUS;
+                        .map(attachment -> attachment.branch()).toList(), Map.of()) : List.of();
+        boolean fork = !auxiliary && RoadForkJunction.isFork(node, List.copyOf(incidentSegments));
+        double maximumFootprintRadius = fork ? MAXIMUM_FORK_FOOTPRINT_RADIUS : MAXIMUM_LOCAL_FOOTPRINT_RADIUS;
+        List<Approach> approaches = distinctApproaches(node, incidentSegments,
+                !fork && !auxiliary && incidentSegments.size() >= 3 ? trims : Map.of());
         List<Axis> axes = distinctAxes(approaches);
         // Tangent continuations and shallow highway forks are valid junctions.
         // Axis separation is useful for corner fillets, not for deciding whether
@@ -210,7 +202,32 @@ public final class StraightRoadIntersectionMaterializer {
             );
         }
         List<CornerFillet> fillets = auxiliary ? List.of()
-                : cornerFillets(approaches, maximumFootprintRadius);
+                : cornerFillets(approaches, maximumFootprintRadius, CornerEdge.OUTER);
+        boolean roundedRoadway = !fork && !auxiliary && approaches.size() >= 3 && !fillets.isEmpty()
+                && approaches.stream().anyMatch(approach -> approach.roadwayWidth() < approach.width());
+        List<CornerFillet> roadwayFillets = roundedRoadway
+                ? cornerFillets(approaches, maximumFootprintRadius, CornerEdge.ROADWAY) : List.of();
+        List<CornerFillet> vergeFillets = roundedRoadway
+                ? cornerFillets(approaches, maximumFootprintRadius, CornerEdge.SIDEWALK) : List.of();
+        List<ResourceLocation> verge = sidewalkBlocks;
+        if (roundedRoadway) {
+            for (RoadSurfaceRole role : List.of(RoadSurfaceRole.GRASS_MEDIAN, RoadSurfaceRole.CONCRETE_MEDIAN)) {
+                if (approaches.stream().anyMatch(approach -> approach.hasOuterRole(role))) {
+                    verge = surfaceBlocks(incidentSegments, role);
+                    break;
+                }
+            }
+        }
+        var resolved = RoadSurfaceResolver.resolve(List.of(
+                new RoadSurfaceColumn(pavementBlocks, pavementBlocks, RoadMarkingPattern.CONTINUOUS),
+                new RoadSurfaceColumn(sidewalkBlocks, sidewalkBlocks, RoadMarkingPattern.CONTINUOUS),
+                new RoadSurfaceColumn(verge, verge, RoadMarkingPattern.CONTINUOUS)
+        ));
+        if (resolved instanceof RoadSurfaceResolver.Result.Failure failure) {
+            return new BlockPlanResult.Failure(failure.code());
+        }
+        ResolvedRoadSurface surface = ((RoadSurfaceResolver.Result.Success) resolved).surface();
+
 
         double maximumWidth = approaches.stream()
                 .mapToDouble(Approach::width)
@@ -225,18 +242,20 @@ public final class StraightRoadIntersectionMaterializer {
         double bound = approaches.stream()
                 .mapToDouble(approach ->
                         Math.hypot(approach.originX(), approach.originZ())
-                                + boundReach
+                                + Math.max(boundReach, approach.markingTrim())
                                 + approach.halfWidth()
                                 + 1.0)
                 .max()
                 .orElse(approachReach + maximumWidth / 2.0 + 1.0);
-        for (CornerFillet fillet : fillets) {
-            bound = Math.max(bound, fillet.maximumExtent());
+        for (List<CornerFillet> corners : List.of(fillets, roadwayFillets, vergeFillets)) {
+            for (CornerFillet fillet : corners) {
+                bound = Math.max(bound, fillet.maximumExtent());
+            }
         }
         LanePavement lanePavement = lanePavement(
                 node,
                 incidentSegments,
-                definition,
+                trims,
                 maximumPlanningCandidates,
                 existingConnectors
         );
@@ -303,6 +322,9 @@ public final class StraightRoadIntersectionMaterializer {
                         continue;
                     }
                     cell = FilletCell.PAVEMENT;
+                } else if (roundedRoadway) {
+                    cell = roundedIntersectionCell(offsetX, offsetZ, approaches, approachReach,
+                            maximumFootprintRadius, fillets, roadwayFillets, vergeFillets);
                 } else {
                     cell = intersectionCell(
                             offsetX,
@@ -325,7 +347,7 @@ public final class StraightRoadIntersectionMaterializer {
                 double height = elevations.height(x + 0.5, z + 0.5);
                 var placement = disabledLane
                         ? markingSurface.orElseThrow().targetPlacement(0, 0, x, z, height)
-                        : surface.targetPlacement(sidewalk ? 1 : 0, 0, x, z, height);
+                        : surface.targetPlacement(cell.surfaceColumn(), 0, x, z, height);
                 if (sidewalk) {
                     sidewalkPositions.add(placement.position());
                 } else if (disabledLane) {
@@ -365,17 +387,13 @@ public final class StraightRoadIntersectionMaterializer {
     private static LanePavement lanePavement(
             RoadNode node,
             Collection<RoadSegment> incident,
-            JunctionDefinition definition,
+            Map<RoadSegmentId, Double> trims,
             int maximumCandidates,
             Collection<LaneConnector> existingConnectors
     ) {
-        var result = new JunctionSolver().solve(node, incident, definition);
-        if (!(result instanceof JunctionSolveResult.Success solved)) {
+        if (trims.isEmpty()) {
             return new LanePavement(Set.of(), Set.of());
         }
-        Map<RoadSegmentId, Double> trims = new HashMap<>();
-        solved.approaches().forEach(approach ->
-                trims.put(approach.segment().id(), approach.trimDistance()));
         Map<RoadLaneId, RoadLane> lanes = new HashMap<>();
         incident.forEach(segment -> segment.lanes().forEach(lane ->
                 lanes.put(lane.id(), lane)));
@@ -402,11 +420,13 @@ public final class StraightRoadIntersectionMaterializer {
                     connector, lanes, trims.get(from.segmentId()), trims.get(to.segmentId())
             );
             int steps = Math.max(1, (int) Math.ceil(geometry.length() / 0.75));
-            double radius = Math.max(1.0,
-                    Math.max(from.component().width(), to.component().width()) / 2.0);
+            double fromRadius = from.component().width() / 2.0;
+            double toRadius = to.component().width() / 2.0;
             for (int index = 0; index <= steps; index++) {
-                var point = geometry.sample(index == steps ? geometry.length()
-                        : geometry.length() * index / steps).position();
+                double progress = index / (double) steps;
+                double eased = progress * progress * (3.0 - 2.0 * progress);
+                double radius = Math.max(1.0, fromRadius + (toRadius - fromRadius) * eased);
+                var point = geometry.sample(geometry.length() * progress).position();
                 int minX = floorToInt(point.x() - radius);
                 int maxX = floorToInt(point.x() + radius);
                 int minZ = floorToInt(point.z() - radius);
@@ -504,7 +524,8 @@ public final class StraightRoadIntersectionMaterializer {
 
     private static List<Approach> distinctApproaches(
             RoadNode node,
-            Collection<RoadSegment> incidentSegments
+            Collection<RoadSegment> incidentSegments,
+            Map<RoadSegmentId, Double> markingTrims
     ) {
         List<Approach> approaches = new ArrayList<>();
         incidentSegments.stream()
@@ -555,7 +576,11 @@ public final class StraightRoadIntersectionMaterializer {
                             centerX - node.position().x(), centerZ - node.position().z(),
                             deltaX / length, deltaZ / length, width,
                             roles,
+                            firstPavedColumn(roles, false),
+                            firstPavedColumn(roles, true),
                             segment.referenceGeometry().length(),
+                            roles.contains(RoadSurfaceRole.MARKING)
+                                    ? markingTrims.getOrDefault(segment.id(), 0.0) : 0.0,
                             approachSamples(segment, node, startsAtNode)
                     );
                     boolean duplicate = approaches.stream().anyMatch(existing ->
@@ -568,6 +593,7 @@ public final class StraightRoadIntersectionMaterializer {
                                                     - candidate.originZ()
                                     ) <= PARALLEL_TOLERANCE
                                     && existing.width() == candidate.width()
+                                    && existing.markingTrim() == candidate.markingTrim()
                                     && existing.columnRoles().equals(candidate.columnRoles())
                                     && existing.curvedSamples().equals(candidate.curvedSamples()));
                     if (!duplicate) {
@@ -576,6 +602,17 @@ public final class StraightRoadIntersectionMaterializer {
                 });
         approaches.sort(Comparator.comparingDouble(Approach::angle));
         return List.copyOf(approaches);
+    }
+
+    private static int firstPavedColumn(List<RoadSurfaceRole> roles, boolean fromEnd) {
+        for (int offset = 0; offset < roles.size(); offset++) {
+            int column = fromEnd ? roles.size() - 1 - offset : offset;
+            RoadSurfaceRole role = roles.get(column);
+            if (role == RoadSurfaceRole.PAVEMENT || role == RoadSurfaceRole.MARKING) {
+                return column;
+            }
+        }
+        return fromEnd ? roles.size() - 1 : 0;
     }
 
     private static double rasterCenter(double coordinate, int width) {
@@ -654,9 +691,14 @@ public final class StraightRoadIntersectionMaterializer {
         return List.copyOf(axes);
     }
 
+    private enum CornerEdge {
+        OUTER, SIDEWALK, ROADWAY
+    }
+
     private static List<CornerFillet> cornerFillets(
             List<Approach> approaches,
-            double maximumFootprintRadius
+            double maximumFootprintRadius,
+            CornerEdge edge
     ) {
         if (approaches.size() < 2) {
             return List.of();
@@ -674,10 +716,51 @@ public final class StraightRoadIntersectionMaterializer {
                             < MINIMUM_DISTINCT_AXIS_CROSS) {
                 continue;
             }
-            CornerFillet.create(first, second, angle, maximumFootprintRadius)
+            if (edge == CornerEdge.SIDEWALK && !first.hasVerge(true) && !second.hasVerge(false)) {
+                continue;
+            }
+            CornerFillet.create(first, second, angle, maximumFootprintRadius, edge)
                     .ifPresent(fillets::add);
         }
         return List.copyOf(fillets);
+    }
+
+    private static FilletCell roundedIntersectionCell(double x, double z, List<Approach> approaches,
+            double approachReach, double radius, List<CornerFillet> outer,
+            List<CornerFillet> roadway, List<CornerFillet> innerSidewalk) {
+        List<Approach> containing = approaches.stream().filter(approach -> approach.contains(x, z, radius)).toList();
+        if (containing.size() > 1 && containing.stream().allMatch(approach ->
+                Math.abs(approach.dot(containing.get(0))) >= 1.0 - PARALLEL_TOLERANCE
+                        && approach.preservesEdge(x, z))) {
+            return FilletCell.OUTSIDE;
+        }
+        boolean inOuterCorner = curveContains(outer, x, z);
+        if ((!containing.isEmpty() || inOuterCorner) && curveContains(roadway, x, z)) {
+            return FilletCell.PAVEMENT;
+        }
+        for (Approach approach : containing) {
+            RoadSurfaceRole role = approach.roleAt(x, z);
+            if (role != RoadSurfaceRole.PAVEMENT && role != RoadSurfaceRole.MARKING
+                    && !(containing.size() > 1 && approach.insideRoadway(x, z))) {
+                continue;
+            }
+            if (containing.size() > 1 || approach.contains(x, z, approachReach)
+                    || approach.coversMarkingAtMouth(x, z)) {
+                return FilletCell.PAVEMENT;
+            }
+        }
+        if (containing.size() < 2 && !inOuterCorner) {
+            return containing.stream().anyMatch(approach ->
+                    approach.isInOuterSidewalkBand(x, z) && approach.contains(x, z, approachReach))
+                    ? FilletCell.SIDEWALK : FilletCell.OUTSIDE;
+        }
+        boolean inVerge = curveContains(innerSidewalk, x, z)
+                || containing.stream().anyMatch(approach -> approach.isMedian(x, z) && !approach.insideRoadway(x, z));
+        return inVerge ? FilletCell.VERGE : FilletCell.SIDEWALK;
+    }
+
+    private static boolean curveContains(List<CornerFillet> fillets, double x, double z) {
+        return fillets.stream().anyMatch(fillet -> fillet.cell(x, z) != FilletCell.OUTSIDE);
     }
 
     private static FilletCell intersectionCell(
@@ -696,6 +779,12 @@ public final class StraightRoadIntersectionMaterializer {
                 ))
                 .toList();
         if (fullContainingApproaches.size() > 1) {
+            Approach first = fullContainingApproaches.get(0);
+            if (fullContainingApproaches.stream().allMatch(approach ->
+                    Math.abs(approach.dot(first)) >= 1.0 - PARALLEL_TOLERANCE
+                            && approach.preservesEdge(offsetX, offsetZ))) {
+                return FilletCell.OUTSIDE;
+            }
             boolean insideEveryOuterSidewalk = fullContainingApproaches.stream()
                     .allMatch(approach -> approach.isSidewalk(
                             offsetX,
@@ -726,7 +815,7 @@ public final class StraightRoadIntersectionMaterializer {
                 .toList();
         if (!containingApproaches.isEmpty()) {
             Approach approach = containingApproaches.get(0);
-            if (approach.isMedian(offsetX, offsetZ)) {
+            if (approach.preservesEdge(offsetX, offsetZ)) {
                 return FilletCell.OUTSIDE;
             }
             return approach.isSidewalk(offsetX, offsetZ)
@@ -735,7 +824,10 @@ public final class StraightRoadIntersectionMaterializer {
                     : FilletCell.PAVEMENT;
         }
         if (fullContainingApproaches.size() == 1) {
-            return FilletCell.OUTSIDE;
+            // The far side of a T junction belongs to just one arm. Its longitudinal
+            // markings still end at the mouth, including cells between lane ribbons.
+            return fullContainingApproaches.get(0).coversMarkingAtMouth(offsetX, offsetZ)
+                    ? FilletCell.PAVEMENT : FilletCell.OUTSIDE;
         }
 
         boolean insideFilletSidewalk = false;
@@ -777,7 +869,10 @@ public final class StraightRoadIntersectionMaterializer {
             double unitZ,
             double width,
             List<RoadSurfaceRole> columnRoles,
+            int firstRoadColumn,
+            int lastRoadColumn,
             double availableLength,
+            double markingTrim,
             List<ApproachSample> curvedSamples
     ) {
         Approach {
@@ -834,22 +929,28 @@ public final class StraightRoadIntersectionMaterializer {
         }
 
         boolean isMedian(double offsetX, double offsetZ) {
-            int column = Math.max(0, Math.min(columnRoles.size() - 1,
-                    (int) Math.floor(rightCoordinate(offsetX, offsetZ) + width / 2.0)));
-            RoadSurfaceRole role = columnRoles.get(column);
+            RoadSurfaceRole role = roleAt(offsetX, offsetZ);
             return role == RoadSurfaceRole.GRASS_MEDIAN || role == RoadSurfaceRole.CONCRETE_MEDIAN;
         }
 
+        boolean coversMarkingAtMouth(double offsetX, double offsetZ) {
+            return markingTrim > 0.0 && roleAt(offsetX, offsetZ) == RoadSurfaceRole.MARKING
+                    && contains(offsetX, offsetZ, markingTrim);
+        }
+
+        boolean preservesEdge(double offsetX, double offsetZ) {
+            RoadSurfaceRole role = roleAt(offsetX, offsetZ);
+            return role == RoadSurfaceRole.GRASS_MEDIAN || role == RoadSurfaceRole.CONCRETE_MEDIAN
+                    || role == RoadSurfaceRole.RAILING;
+        }
+
+        private RoadSurfaceRole roleAt(double offsetX, double offsetZ) {
+            int column = (int) Math.floor(rightCoordinate(offsetX, offsetZ) + width / 2.0);
+            return columnRoles.get(Math.max(0, Math.min(columnRoles.size() - 1, column)));
+        }
+
         boolean isSidewalk(double offsetX, double offsetZ) {
-            double rightCoordinate = rightCoordinate(offsetX, offsetZ);
-            int column = (int) Math.floor(
-                    rightCoordinate + width / 2.0
-            );
-            column = Math.max(
-                    0,
-                    Math.min(columnRoles.size() - 1, column)
-            );
-            return columnRoles.get(column) == RoadSurfaceRole.SIDEWALK;
+            return roleAt(offsetX, offsetZ) == RoadSurfaceRole.SIDEWALK;
         }
 
         boolean isInOuterSidewalkBand(double offsetX, double offsetZ) {
@@ -1022,6 +1123,35 @@ public final class StraightRoadIntersectionMaterializer {
             return curvedSamples.get(curvedSamples.size() - 1);
         }
 
+        int roadwayWidth() {
+            return lastRoadColumn - firstRoadColumn + 1;
+        }
+
+        boolean insideRoadway(double x, double z) {
+            double lateral = rightCoordinate(x, z);
+            return lateral >= firstRoadColumn - halfWidth() && lateral < lastRoadColumn + 1 - halfWidth();
+        }
+
+        boolean hasVerge(boolean positive) {
+            List<RoadSurfaceRole> edge = positive
+                    ? columnRoles.subList(lastRoadColumn + 1, columnRoles.size())
+                    : columnRoles.subList(0, firstRoadColumn);
+            return edge.contains(RoadSurfaceRole.GRASS_MEDIAN) || edge.contains(RoadSurfaceRole.CONCRETE_MEDIAN);
+        }
+
+        boolean hasOuterRole(RoadSurfaceRole role) {
+            return columnRoles.subList(0, firstRoadColumn).contains(role)
+                    || columnRoles.subList(lastRoadColumn + 1, columnRoles.size()).contains(role);
+        }
+
+        double cornerOffset(boolean positive, CornerEdge edge) {
+            return switch (edge) {
+                case OUTER -> halfWidth();
+                case SIDEWALK -> halfWidth() - (positive ? leftSidewalkWidth() : rightSidewalkWidth());
+                case ROADWAY -> positive ? lastRoadColumn + 1 - halfWidth() : halfWidth() - firstRoadColumn;
+            };
+        }
+
         double rightSidewalkWidth() {
             int width = 0;
             while (width < columnRoles.size()
@@ -1139,7 +1269,8 @@ public final class StraightRoadIntersectionMaterializer {
                 Approach first,
                 Approach second,
                 double angle,
-                double maximumFootprintRadius
+                double maximumFootprintRadius,
+                CornerEdge edge
         ) {
             double sine = Math.sin(angle);
             double tangentFactor = 1.0 / Math.tan(angle / 2.0);
@@ -1148,16 +1279,17 @@ public final class StraightRoadIntersectionMaterializer {
                 return Optional.empty();
             }
 
-            double sidewalkWidth = Math.max(
-                    first.leftSidewalkWidth(),
-                    second.rightSidewalkWidth()
-            );
+            double fullSidewalkWidth = Math.max(first.leftSidewalkWidth(), second.rightSidewalkWidth());
+            double sidewalkWidth = edge == CornerEdge.OUTER ? fullSidewalkWidth : 0.0;
+            double firstOffset = first.cornerOffset(true, edge);
+            double secondOffset = second.cornerOffset(false, edge);
+            double inset = (first.halfWidth() - firstOffset + second.halfWidth() - secondOffset) * 0.5;
             double desiredRadius = Math.max(
                     MINIMUM_FILLET_RADIUS,
                     Math.min(
                             MAXIMUM_FILLET_RADIUS,
                             Math.max(
-                                    MINIMUM_FILLET_RADIUS + sidewalkWidth,
+                                    MINIMUM_FILLET_RADIUS + fullSidewalkWidth,
                                     Math.min(
                                             first.halfWidth(),
                                             second.halfWidth()
@@ -1170,13 +1302,13 @@ public final class StraightRoadIntersectionMaterializer {
             double secondLeftX = second.unitZ();
             double secondLeftZ = -second.unitX();
             double firstLineX = first.originX()
-                    + firstRightX * first.halfWidth();
+                    + firstRightX * firstOffset;
             double firstLineZ = first.originZ()
-                    + firstRightZ * first.halfWidth();
+                    + firstRightZ * firstOffset;
             double secondLineX = second.originX()
-                    + secondLeftX * second.halfWidth();
+                    + secondLeftX * secondOffset;
             double secondLineZ = second.originZ()
-                    + secondLeftZ * second.halfWidth();
+                    + secondLeftZ * secondOffset;
             double lineCross = StraightRoadIntersectionMaterializer.cross(
                     first.unitX(),
                     first.unitZ(),
@@ -1202,9 +1334,13 @@ public final class StraightRoadIntersectionMaterializer {
                     - firstDistance;
             double secondRemaining = Math.min(second.availableLength(), maximumFootprintRadius)
                     - secondDistance;
-            double maximumTangent = Math.min(MAXIMUM_FILLET_TANGENT,
+            double targetRadius = edge == CornerEdge.ROADWAY
+                    ? Math.max(MINIMUM_FILLET_RADIUS,
+                            Math.min(MAXIMUM_ROADWAY_FILLET_RADIUS, Math.min(first.roadwayWidth(), second.roadwayWidth()) / 2.0 + 1.0))
+                    : desiredRadius + inset;
+            double maximumTangent = Math.min(MAXIMUM_FILLET_TANGENT + inset * tangentFactor,
                     Math.min(firstRemaining, secondRemaining));
-            double radius = Math.min(desiredRadius, maximumTangent / tangentFactor);
+            double radius = Math.min(targetRadius, maximumTangent / tangentFactor);
             if (radius < 0.5) {
                 // No rounded corner fits. Keep the overlapping arm surfaces;
                 // do not create a detached patch on extended boundary lines.
@@ -1261,7 +1397,9 @@ public final class StraightRoadIntersectionMaterializer {
                                     )
                             ),
                             radius,
-                            angle
+                            angle,
+                            firstOffset,
+                            secondOffset
                     )
                     : List.of();
             double curvedInteriorSign = curvedBoundary.isEmpty()
@@ -1325,8 +1463,7 @@ public final class StraightRoadIntersectionMaterializer {
                     offsetX - centerX,
                     offsetZ - centerZ
             );
-            if (distance + BLOCK_CELL_RADIUS + FOOTPRINT_TOLERANCE
-                    < radius) {
+            if (distance + FOOTPRINT_TOLERANCE < radius) {
                 return FilletCell.OUTSIDE;
             }
             if (sidewalkWidth > 0.0
@@ -1373,7 +1510,7 @@ public final class StraightRoadIntersectionMaterializer {
             }
             if (bestSquared == Double.POSITIVE_INFINITY
                     || bestSignedDistance
-                            < -BLOCK_CELL_RADIUS - FOOTPRINT_TOLERANCE
+                            < -FOOTPRINT_TOLERANCE
                     || bestSignedDistance
                             > maximumCurvedPavementDepth
                                     + FOOTPRINT_TOLERANCE) {
@@ -1463,16 +1600,12 @@ public final class StraightRoadIntersectionMaterializer {
                 double firstAttachment,
                 double secondAttachment,
                 double radius,
-                double angle
+                double angle,
+                double firstOffset,
+                double secondOffset
         ) {
-            BoundaryPoint start = first.boundaryAt(
-                    firstAttachment,
-                    first.halfWidth()
-            );
-            BoundaryPoint end = second.boundaryAt(
-                    secondAttachment,
-                    -second.halfWidth()
-            );
+            BoundaryPoint start = first.boundaryAt(firstAttachment, firstOffset);
+            BoundaryPoint end = second.boundaryAt(secondAttachment, -secondOffset);
             double handle = Math.min(
                     Math.min(firstAttachment, secondAttachment),
                     4.0 / 3.0 * Math.tan(angle / 4.0) * radius
@@ -1555,8 +1688,7 @@ public final class StraightRoadIntersectionMaterializer {
                     offsetX - conflictCenterX,
                     offsetZ - conflictCenterZ
             );
-            return distance + BLOCK_CELL_RADIUS + FOOTPRINT_TOLERANCE
-                    >= conflictRadius
+            return distance + FOOTPRINT_TOLERANCE >= conflictRadius
                     ? FilletCell.SIDEWALK
                     : FilletCell.PAVEMENT;
         }
@@ -1583,15 +1715,25 @@ public final class StraightRoadIntersectionMaterializer {
                     ))
                     .max()
                     .orElse(0.0)
-                    + maximumCurvedPavementDepth
                     + BLOCK_CELL_RADIUS;
             return Math.max(straightExtent, curvedExtent);
         }
     }
 
     private enum FilletCell {
-        OUTSIDE,
-        SIDEWALK,
-        PAVEMENT
+        OUTSIDE(-1),
+        SIDEWALK(1),
+        VERGE(2),
+        PAVEMENT(0);
+
+        private final int surfaceColumn;
+
+        FilletCell(int surfaceColumn) {
+            this.surfaceColumn = surfaceColumn;
+        }
+
+        int surfaceColumn() {
+            return surfaceColumn;
+        }
     }
 }

@@ -40,19 +40,17 @@ public final class IntersectionTurnConnectorPlanner {
                         nodeId,
                         fromSegment,
                         toSegment
-                ) || isHorizontallyStraight(
-                        nodeId,
-                        fromSegment,
-                        toSegment
                 )) {
                     continue;
                 }
                 match(
+                        nodeId,
                         fromSegment,
                         toSegment,
                         incomingLanes(fromSegment, nodeId),
                         outgoingLanes(toSegment, nodeId),
                         movementType(nodeId, fromSegment, toSegment),
+                        incident.size() > 2,
                         idSupplier,
                         result
                 );
@@ -62,29 +60,29 @@ public final class IntersectionTurnConnectorPlanner {
     }
 
     private static void match(
+            RoadNodeId nodeId,
             RoadSegment fromSegment,
             RoadSegment toSegment,
             List<RoadLane> incoming,
             List<RoadLane> outgoing,
             LaneMovementType movementType,
+            boolean intersection,
             Supplier<LaneConnectorId> idSupplier,
             List<LaneConnector> result
     ) {
         var preferredSide = movementType == LaneMovementType.RIGHT
                 ? LaneConnectorLaneMatcher.PreferredSide.RIGHT
                 : LaneConnectorLaneMatcher.PreferredSide.LEFT;
-        for (LaneConnectorLaneMatcher.Match candidate
-                : LaneConnectorLaneMatcher.match(
-                        incoming,
-                        outgoing,
-                        preferredSide
-                )) {
+        var candidates = intersection
+                ? LaneConnectorLaneMatcher.matchTurn(incoming, outgoing, preferredSide)
+                : LaneConnectorLaneMatcher.match(incoming, outgoing, preferredSide);
+        for (LaneConnectorLaneMatcher.Match candidate : candidates) {
             if (MedianCrossingValidator.crossesMedian(
                     fromSegment,
                     candidate.from(),
                     toSegment,
                     candidate.to(),
-                    sharedNode(fromSegment, toSegment)
+                    nodeId
             )) {
                 continue;
             }
@@ -100,23 +98,6 @@ public final class IntersectionTurnConnectorPlanner {
         }
     }
 
-    private static RoadNodeId sharedNode(
-            RoadSegment first,
-            RoadSegment second
-    ) {
-        if (first.startNodeId().equals(second.startNodeId())
-                || first.startNodeId().equals(second.endNodeId())) {
-            return first.startNodeId();
-        }
-        if (first.endNodeId().equals(second.startNodeId())
-                || first.endNodeId().equals(second.endNodeId())) {
-            return first.endNodeId();
-        }
-        throw new IllegalArgumentException(
-                "turn segments do not share a node"
-        );
-    }
-
     private static LaneMovementType movementType(
             RoadNodeId nodeId,
             RoadSegment from,
@@ -130,23 +111,6 @@ public final class IntersectionTurnConnectorPlanner {
         return cross >= 0.0
                 ? LaneMovementType.RIGHT
                 : LaneMovementType.LEFT;
-    }
-
-    private static boolean isHorizontallyStraight(
-            RoadNodeId nodeId,
-            RoadSegment first,
-            RoadSegment second
-    ) {
-        var firstOut = outwardTangent(nodeId, first);
-        var secondOut = outwardTangent(nodeId, second);
-        double lengths = firstOut.horizontalLength()
-                * secondOut.horizontalLength();
-        if (lengths <= 1.0e-9) {
-            return false;
-        }
-        double dot = (firstOut.x() * secondOut.x()
-                + firstOut.z() * secondOut.z()) / lengths;
-        return dot <= -Math.cos(Math.toRadians(5.0));
     }
 
     private static com.cookiecraftmods.roadbuilder.geometry.RoadVector

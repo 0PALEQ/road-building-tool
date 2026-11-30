@@ -20,6 +20,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
@@ -191,6 +192,9 @@ class RoadGraphTest {
                 backward.id(), forward.id(), graph.snapshot().revision(),
                 LaneConnectorMovement.AUTOMATIC
         ));
+        var manualConnectors = graph.snapshot().connectors();
+        graph.rebuildAutomaticConnectors();
+        assertEquals(manualConnectors, graph.snapshot().connectors());
     }
 
     @Test
@@ -708,6 +712,61 @@ class RoadGraphTest {
         assertEquals(2, snapshot.segments().size());
         assertEquals(4, snapshot.lanes().size());
         assertEquals(2, snapshot.connectors().size());
+    }
+
+    @Test
+    void addingAThroughRoadKeepsOnlyTheOutsideLaneTurningRight() {
+        RoadGraph graph = new RoadGraph(Level.OVERWORLD);
+        var center = new RoadPoint(0.5, 64.0, 0.5);
+        var wide = new RoadPreset(RoadPreset.CURRENT_SCHEMA_VERSION, 1, 6.0,
+                PRESET.surfaceBlock(), List.of(
+                        new LaneComponent(LaneType.VEHICLE, 3, -1.5, LaneTravelDirection.FORWARD),
+                        new LaneComponent(LaneType.VEHICLE, 3, 1.5, LaneTravelDirection.FORWARD)));
+        var west = graph.prepareStraightRoad(new StraightGeometry(new RoadPoint(-30.5, 64.0, 0.5), center),
+                PRESET_ID, wide, TrafficHandedness.RHT);
+        graph.applyAddition(west);
+        var south = graph.prepareStraightRoad(new StraightGeometry(center, new RoadPoint(0.5, 64.0, 30.5)),
+                PRESET_ID, wide, TrafficHandedness.RHT);
+        graph.applyAddition(south);
+        assertEquals(2, graph.snapshot().connectors().size());
+
+        var east = graph.prepareStraightRoadNetwork(
+                new StraightGeometry(center, new RoadPoint(30.5, 69.0, 0.5)),
+                PRESET_ID, wide, TrafficHandedness.RHT);
+        graph.applyNetworkMutation(east);
+
+        var snapshot = graph.snapshot();
+        var turn = connectorBetween(snapshot, west.segment(), south.segment(), LaneMovementType.RIGHT);
+        assertEquals(west.segment().lanes().get(1).id(), turn.fromLaneId());
+        assertEquals(south.segment().lanes().get(1).id(), turn.toLaneId());
+        assertEquals(1L, snapshot.connectors().values().stream()
+                .filter(connector -> connector.movement().type() == LaneMovementType.RIGHT).count());
+        assertEquals(2L, snapshot.connectors().values().stream()
+                .filter(connector -> connector.movement().type() == LaneMovementType.STRAIGHT).count());
+    }
+
+    @Test
+    void anAddedOutboundLaneReceivesAConnectionAtAWidthChange() {
+        RoadGraph graph = new RoadGraph(Level.OVERWORLD);
+        var center = new RoadPoint(0.5, 64.0, 0.5);
+        var narrow = graph.prepareStraightRoad(new StraightGeometry(new RoadPoint(-30.5, 64.0, 0.5), center),
+                NARROW_PRESET_ID, NARROW_PRESET, TrafficHandedness.RHT);
+        graph.applyAddition(narrow);
+        var wide = new RoadPreset(RoadPreset.CURRENT_SCHEMA_VERSION, 1, 6.0,
+                PRESET.surfaceBlock(), List.of(
+                        new LaneComponent(LaneType.VEHICLE, 3, -1.5, LaneTravelDirection.FORWARD),
+                        new LaneComponent(LaneType.VEHICLE, 3, 1.5, LaneTravelDirection.FORWARD)));
+        var east = graph.prepareStraightRoad(new StraightGeometry(center, new RoadPoint(30.5, 64.0, 0.5)),
+                PRESET_ID, wide, TrafficHandedness.RHT);
+        graph.applyAddition(east);
+
+        var snapshot = graph.snapshot();
+        assertEquals(2, snapshot.connectors().size());
+        assertTrue(snapshot.connectors().values().stream()
+                .allMatch(connector -> connector.fromLaneId().equals(narrow.segment().lanes().get(0).id())));
+        assertEquals(Set.copyOf(east.segment().lanes().stream().map(RoadLane::id).toList()),
+                snapshot.connectors().values().stream().map(LaneConnector::toLaneId)
+                        .collect(java.util.stream.Collectors.toSet()));
     }
 
     @Test

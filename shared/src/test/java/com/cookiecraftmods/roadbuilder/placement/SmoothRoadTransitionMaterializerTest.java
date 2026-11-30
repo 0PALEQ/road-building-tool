@@ -15,6 +15,7 @@ import com.cookiecraftmods.roadbuilder.preset.LaneComponent;
 import com.cookiecraftmods.roadbuilder.preset.LaneTravelDirection;
 import com.cookiecraftmods.roadbuilder.preset.LaneType;
 import com.cookiecraftmods.roadbuilder.preset.RoadPreset;
+import com.cookiecraftmods.roadbuilder.preset.RoadMarkingPattern;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceBand;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
 import com.cookiecraftmods.roadbuilder.preset.TrafficHandedness;
@@ -294,6 +295,37 @@ class SmoothRoadTransitionMaterializerTest {
         assertTrue(fanOnlyPositions.stream().noneMatch(
                 prepared.positions()::contains
         ));
+    }
+
+    @Test
+    void doubleLineKeepsBothStripesAndItsGapWhenDashedLinesEnd() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, asphalt);
+        var edge = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 2, asphalt);
+        var dashed = new RoadSurfaceBand(RoadSurfaceRole.MARKING, 1,
+                MinecraftIds.id("minecraft", "yellow_concrete"), RoadMarkingPattern.DASHED);
+        var doubleLine = new RoadSurfaceBand(RoadSurfaceRole.MARKING, 3,
+                MinecraftIds.id("minecraft", "white_concrete"), RoadMarkingPattern.DOUBLE_CONTINUOUS);
+        var lanes = List.of(new LaneComponent(LaneType.VEHICLE, 2, 3, LaneTravelDirection.FORWARD));
+        var widePreset = new RoadPreset(RoadPreset.CURRENT_SCHEMA_VERSION, 1, 15, asphalt, lanes,
+                List.of(edge, dashed, pavement, doubleLine, pavement, dashed, edge));
+        var narrowPreset = new RoadPreset(RoadPreset.CURRENT_SCHEMA_VERSION, 1, 9, asphalt, lanes,
+                List.of(pavement, doubleLine, pavement));
+        var node = new RoadNode(new RoadNodeId(UUID.randomUUID()), new RoadPoint(0.5, 64, 0.5));
+        var wide = segment(new RoadPoint(-30.5, 64, 0.5), node.position(),
+                new RoadNodeId(UUID.randomUUID()), node.id(), widePreset);
+        var narrow = segment(node.position(), new RoadPoint(30.5, 64, 0.5),
+                node.id(), new RoadNodeId(UUID.randomUUID()), narrowPreset);
+
+        var plan = assertInstanceOf(BlockPlanResult.Success.class, new SmoothRoadTransitionMaterializer()
+                .plan(Level.OVERWORLD, node, List.of(wide, narrow), 10_000, 100_000)).plan();
+        var blocks = plan.blocks().stream().collect(java.util.stream.Collectors.toMap(
+                PlannedBlock::position, block -> block.targetState().getBlock()));
+        for (int x = 0; x <= 18; x++) {
+            assertEquals(Blocks.WHITE_CONCRETE, blocks.get(new BlockPos(x, 64, -1)));
+            assertEquals(Blocks.GRAY_CONCRETE, blocks.get(new BlockPos(x, 64, 0)));
+            assertEquals(Blocks.WHITE_CONCRETE, blocks.get(new BlockPos(x, 64, 1)));
+        }
     }
 
     private static RoadPreset preset(int width, int sidewalkWidth) {

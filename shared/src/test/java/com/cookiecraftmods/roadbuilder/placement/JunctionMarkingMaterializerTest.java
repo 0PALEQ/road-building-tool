@@ -32,10 +32,12 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -308,6 +310,52 @@ class JunctionMarkingMaterializerTest {
         }
         assertTrue(terminal.blocks().stream().filter(block -> block.position().getZ() % 2 != 0)
                 .allMatch(block -> block.targetState().is(Blocks.COBBLESTONE) || block.targetState().is(Blocks.ANDESITE)));
+    }
+
+    @Test
+    void crosswalkJoinsTheSidewalksAcrossVergesAndACentralMedian() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var sidewalk = new RoadSurfaceBand(RoadSurfaceRole.SIDEWALK, 2, MinecraftIds.id("minecraft", "smooth_stone"));
+        var verge = new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 2, MinecraftIds.id("minecraft", "grass_block"));
+        var driving = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, asphalt);
+        var median = new RoadSurfaceBand(RoadSurfaceRole.CONCRETE_MEDIAN, 1, MinecraftIds.id("minecraft", "stone"));
+        var white = MinecraftIds.id("minecraft", "white_concrete");
+        var snapshot = new RoadPresetSnapshot(15, asphalt, List.of(
+                new LaneComponent(LaneType.VEHICLE, 3, 2, LaneTravelDirection.FORWARD),
+                new LaneComponent(LaneType.VEHICLE, 3, -2, LaneTravelDirection.BACKWARD)),
+                List.of(sidewalk, verge, driving, median, driving, verge, sidewalk), RoadClassification.DEFAULT,
+                new RoadIntersectionStyle(asphalt, Optional.of(white), Optional.of(white), Optional.of(white),
+                        true, IntersectionControl.FREE));
+        var segment = RoadSegment.straight(id(RoadSegmentId::new, 690), id(RoadId::new, 690), NODE_ID,
+                id(RoadNodeId::new, 690), new StraightGeometry(NODE.position(), new RoadPoint(30.5, 64, 0.5)),
+                MinecraftIds.id("roadbuilder", "divided_crosswalk"), 1, snapshot, TrafficHandedness.RHT,
+                List.of(id(RoadLaneId::new, 691), id(RoadLaneId::new, 692)));
+
+        var materializer = new JunctionMarkingMaterializer();
+        var junction = JunctionDefinition.automatic(NODE_ID);
+        var approaches = List.of(segment, segment(610, id(RoadId::new, 61), 0.5, 30.5, RoadClassification.DEFAULT));
+        var solved = assertInstanceOf(JunctionSolveResult.Success.class,
+                new JunctionSolver().solve(NODE, approaches, junction));
+        int junctionDistance = 1 + (int) Math.ceil(solved.approaches().stream()
+                .filter(approach -> approach.segment().id().equals(segment.id())).findFirst().orElseThrow().trimDistance());
+        var terminal = assertInstanceOf(BlockPlanResult.Success.class,
+                materializer.planTerminalCrosswalk(Level.OVERWORLD, NODE, segment, 10000)).plan();
+        var junctionPlan = assertInstanceOf(BlockPlanResult.Success.class,
+                materializer.plan(Level.OVERWORLD, NODE, approaches, junction, 10000)).plan();
+        assertCrosswalkAccess(terminal, 2);
+        assertCrosswalkAccess(junctionPlan, junctionDistance);
+    }
+
+    private static void assertCrosswalkAccess(BlockPlacementPlan plan, int x) {
+        Map<BlockPos, BlockState> blocks = new java.util.HashMap<>();
+        plan.blocks().forEach(block -> blocks.put(block.position(), block.targetState()));
+        for (int z : List.of(-5, -4, 0, 4, 5)) {
+            assertTrue(blocks.get(new BlockPos(x, 64, z)).is(Blocks.SMOOTH_STONE), "crosswalk access at z=" + z);
+        }
+        assertTrue(List.of(-3, -2, -1).stream().anyMatch(z -> blocks.get(new BlockPos(x, 64, z)).is(Blocks.WHITE_CONCRETE)));
+        assertTrue(List.of(1, 2, 3).stream().anyMatch(z -> blocks.get(new BlockPos(x, 64, z)).is(Blocks.WHITE_CONCRETE)));
+        assertFalse(blocks.containsKey(new BlockPos(x, 64, -6)), "preserve the existing sidewalk");
+        assertFalse(blocks.containsKey(new BlockPos(x, 64, 6)), "preserve the existing sidewalk");
     }
 
     @Test

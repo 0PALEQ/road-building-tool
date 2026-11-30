@@ -1379,7 +1379,7 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
 
         helper.assertTrue(
                 result.resultCode() == PlacementResultCode.ACCEPTED,
-                "large placement should be accepted into the job runner"
+                "large placement should be accepted into the job runner, got " + result.resultCode()
         );
         level.setBlock(
                 updateDrivenLeaf,

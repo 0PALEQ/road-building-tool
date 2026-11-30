@@ -52,6 +52,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -144,7 +145,7 @@ class StraightRoadIntersectionMaterializerTest {
     }
 
     @Test
-    void leavesUncrossedGrassAtAnApproachForTheSegmentLayer() {
+    void clearsLinesAtATJunctionMouthAndKeepsTheOppositeVerge() {
         var gray = MinecraftIds.id("minecraft", "gray_concrete");
         var grass = MinecraftIds.id("minecraft", "grass_block");
         RoadNodeId centerId = new RoadNodeId(UUID.randomUUID());
@@ -153,10 +154,13 @@ class StraightRoadIntersectionMaterializerTest {
         var lane = new LaneComponent(LaneType.VEHICLE, 3, 0, LaneTravelDirection.FORWARD);
         var preset = new RoadPresetSnapshot(9, gray, List.of(lane), List.of(
                 new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 3, grass),
-                new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, gray),
+                new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 1, gray),
+                new RoadSurfaceBand(RoadSurfaceRole.MARKING, 1, MinecraftIds.id("minecraft", "white_concrete")),
+                new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 1, gray),
                 new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 3, grass)));
         var arms = new java.util.ArrayList<RoadSegment>();
-        for (RoadPoint end : List.of(new RoadPoint(30.5, 64, 0.5), new RoadPoint(0.5, 64, 30.5))) {
+        for (RoadPoint end : List.of(new RoadPoint(30.5, 64, 0.5), new RoadPoint(0.5, 64, 30.5),
+                new RoadPoint(-30.5, 64, 0.5))) {
             arms.add(RoadSegment.path(new RoadSegmentId(UUID.randomUUID()), new RoadId(UUID.randomUUID()),
                     centerId, new RoadNodeId(UUID.randomUUID()), new StraightGeometry(point, end),
                     PRESET_ID, 1, preset, TrafficHandedness.RHT, List.of(new RoadLaneId(UUID.randomUUID()))));
@@ -164,11 +168,17 @@ class StraightRoadIntersectionMaterializerTest {
         var plan = assertInstanceOf(BlockPlanResult.Success.class,
                 new StraightRoadIntersectionMaterializer().plan(Level.OVERWORLD, center, arms,
                         gray, MinecraftIds.id("minecraft", "smooth_stone"), 5000, 100000)).plan();
-        BlockPos verge = new BlockPos(1, 64, -3);
-        org.junit.jupiter.api.Assertions.assertFalse(plan.positions().contains(verge));
+        var mouthMarking = new BlockPos(5, 64, 0);
+        assertTrue(plan.blocks().stream().anyMatch(block -> block.position().equals(mouthMarking)
+                && block.targetState().is(Blocks.GRAY_CONCRETE)));
+        assertFalse(plan.positions().contains(new BlockPos(8, 64, 0)));
+        BlockPos verge = new BlockPos(0, 64, -3);
+        assertFalse(plan.positions().contains(verge));
         var segmentPlan = assertInstanceOf(BlockPlanResult.Success.class,
                 new StraightRoadSegmentMaterializer().plan(Level.OVERWORLD, arms.get(0),
                         new ConstructionLimits(512, 131072))).plan();
+        assertTrue(segmentPlan.blocks().stream().anyMatch(block -> block.position().equals(mouthMarking)
+                && block.targetState().is(Blocks.WHITE_CONCRETE)));
         assertTrue(segmentPlan.blocks().stream().anyMatch(block -> block.position().equals(verge)
                 && block.targetState().is(Blocks.GRASS_BLOCK)));
     }
@@ -605,7 +615,7 @@ class StraightRoadIntersectionMaterializerTest {
                 gray,
                 List.of(new LaneComponent(
                         LaneType.VEHICLE,
-                        13.0,
+                        9.0,
                         0.0,
                         LaneTravelDirection.FORWARD
                 )),
@@ -686,17 +696,28 @@ class StraightRoadIntersectionMaterializerTest {
         assertTrue(plan.blocks().stream().anyMatch(block ->
                 block.targetState().is(Blocks.SMOOTH_STONE)));
         assertTrue(plan.blocks().stream().anyMatch(block ->
-                block.position().equals(new BlockPos(11, 64, 11))
+                block.position().equals(new BlockPos(13, 64, 13))
                         && block.targetState().is(Blocks.SMOOTH_STONE)));
         assertTrue(plan.blocks().stream().anyMatch(block ->
-                block.position().equals(new BlockPos(7, 64, 7))
+                block.position().equals(new BlockPos(5, 64, 5))
                         && block.targetState().is(Blocks.GRAY_CONCRETE)));
         assertTrue(plan.blocks().stream().anyMatch(block ->
-                block.position().equals(new BlockPos(9, 64, 9))
-                        && block.targetState().is(Blocks.GRAY_CONCRETE)));
+                block.position().equals(new BlockPos(8, 64, 8))
+                        && block.targetState().is(Blocks.GRASS_BLOCK)));
         assertTrue(plan.blocks().stream().anyMatch(block ->
                 block.position().equals(new BlockPos(0, 64, 0))
                         && block.targetState().is(Blocks.GRAY_CONCRETE)));
+        var tArms = incident.stream().filter(segment -> {
+            RoadPoint endpoint = segment.startNodeId().equals(node.id())
+                    ? segment.referenceGeometry().end() : segment.referenceGeometry().start();
+            return endpoint.z() >= node.position().z();
+        }).toList();
+        var tPlan = assertInstanceOf(BlockPlanResult.Success.class, new StraightRoadIntersectionMaterializer().plan(
+                Level.OVERWORLD, node, tArms, gray, stone, 5_000, 20_000)).plan();
+        var tBlocks = tPlan.blocks().stream().collect(Collectors.toMap(PlannedBlock::position, PlannedBlock::targetState));
+        assertTrue(tBlocks.get(new BlockPos(5, 64, 5)).is(Blocks.GRAY_CONCRETE));
+        assertTrue(tBlocks.get(new BlockPos(8, 64, 8)).is(Blocks.GRASS_BLOCK));
+        assertFalse(tBlocks.containsKey(new BlockPos(0, 64, -8)), "preserve the verge behind the T junction");
     }
 
     @Test

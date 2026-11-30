@@ -1,5 +1,7 @@
 package com.cookiecraftmods.roadbuilder.placement;
 
+import com.cookiecraftmods.roadbuilder.persistence.RoadTreeSchematics;
+import com.cookiecraftmods.roadbuilder.preset.MedianTrees;
 import com.cookiecraftmods.roadbuilder.test.MinecraftBootstrap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
@@ -8,7 +10,10 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -131,6 +136,69 @@ class MaterializationRebuildWorldTest {
                 List.of(road)).isMaterializedRoadPosition(pos));
         assertTrue(new MaterializationRebuildWorld(world(Blocks.AIR.defaultBlockState()), ledger,
                 List.of(clearing)).isMaterializedRoadPosition(pos));
+    }
+
+    @Test
+    void rebuildingExcavatesRoadDecorationsPreviouslyPartlyCoveredByOtherRoads() {
+        var lamp = StreetLampPlanner.lampTemplates().get(0);
+        var tree = RoadTreeSchematics.variants(MedianTrees.OAK).get(3);
+        assertExcavatesPartlyCoveredDecoration(lamp, Blocks.LIGHT.defaultBlockState());
+        assertExcavatesPartlyCoveredDecoration(tree, Blocks.OAK_LEAVES.defaultBlockState());
+    }
+
+    private static void assertExcavatesPartlyCoveredDecoration(List<PlannedBlock> template, BlockState obstructionState) {
+        var base = new BlockPos(10, 64, 20);
+        var footprint = template.stream()
+                .map(block -> new PlannedBlock(base.offset(block.position()), block.targetState())).toList();
+        var obstruction = footprint.stream()
+                .filter(block -> block.targetState().is(obstructionState.getBlock()))
+                .max(java.util.Comparator.comparingInt(block -> block.position().distManhattan(base)))
+                .orElseThrow();
+        var edited = footprint.stream().map(PlannedBlock::position)
+                .filter(pos -> !pos.equals(base) && !pos.equals(obstruction.position())).findFirst().orElseThrow();
+        var decorated = PlacementOperationId.create();
+        var earlierRoad = PlacementOperationId.create();
+        var junction = PlacementOperationId.create();
+        var air = Blocks.AIR.defaultBlockState();
+        var pavement = Blocks.GRAY_CONCRETE.defaultBlockState();
+        Map<BlockPos, PositionChangeStack> stacks = new HashMap<>();
+        Map<BlockPos, BlockState> visible = new HashMap<>();
+        for (PlannedBlock block : footprint) {
+            stacks.put(block.position(), PositionChangeStack.of(new BlockChangeLayer(decorated, air, block.targetState())));
+            visible.put(block.position(), block.targetState());
+        }
+        stacks.compute(base, (pos, stack) -> stack.push(
+                new BlockChangeLayer(earlierRoad, visible.get(pos), pavement)));
+        visible.put(base, pavement);
+        var obstaclePosition = obstruction.position();
+        stacks.compute(obstaclePosition, (pos, stack) -> stack.push(
+                new BlockChangeLayer(junction, obstruction.targetState(), air)));
+        visible.put(obstaclePosition, air);
+        visible.put(edited, Blocks.GOLD_BLOCK.defaultBlockState());
+
+        var ledger = PlacementOwnershipLedger.restore(Level.OVERWORLD, stacks, () -> {});
+        var world = new PlacementBlockWorld() {
+            public ResourceKey<Level> dimension() { return Level.OVERWORLD; }
+            public int highestBlockY(int x, int z) { return base.getY() + 20; }
+            public BlockState blockState(BlockPos pos) { return visible.getOrDefault(pos, air); }
+            public boolean hasBlockEntity(BlockPos pos) { return false; }
+            public boolean setBlockState(BlockPos pos, BlockState state) { throw new AssertionError(); }
+        };
+        var rebuilding = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(junction));
+        assertTrue(rebuilding.isMaterializedRoadPosition(base), "the newer road over the base stays protected");
+        assertEquals(obstruction.targetState(), rebuilding.blockState(obstaclePosition));
+
+        var floor = new BlockPos(obstaclePosition.getX(), base.getY() - 1, obstaclePosition.getZ());
+        var surface = BlockPlacementPlan.create(Level.OVERWORLD, List.of(new PlannedBlock(floor, pavement)));
+        var excavation = assertInstanceOf(BlockPlanResult.Success.class, new SunkenRoadPlanner().excavate(
+                surface, Set.of(floor), rebuilding, rebuilding::isMaterializedRoadPosition, 1000));
+        assertTrue(excavation.plan().blocks().contains(new PlannedBlock(obstaclePosition, air)));
+        var removal = new HashSet<BlockPos>();
+        rebuilding.collectRoadDecorationRemoval(obstaclePosition, removal);
+        assertTrue(removal.contains(obstaclePosition));
+        assertTrue(removal.size() > 1);
+        assertFalse(removal.contains(base));
+        assertFalse(removal.contains(edited));
     }
 
     private static PlacementBlockWorld world(BlockState state) {

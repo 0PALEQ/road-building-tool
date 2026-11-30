@@ -18,6 +18,16 @@ public final class StraightThroughConnectorPlanner {
             Collection<RoadSegment> existingSegments,
             Supplier<LaneConnectorId> idSupplier
     ) {
+        return plan(nodeId, addedSegment, existingSegments, idSupplier, false);
+    }
+
+    List<LaneConnector> plan(
+            RoadNodeId nodeId,
+            RoadSegment addedSegment,
+            Collection<RoadSegment> existingSegments,
+            Supplier<LaneConnectorId> idSupplier,
+            boolean junction
+    ) {
         Objects.requireNonNull(nodeId, "nodeId");
         Objects.requireNonNull(addedSegment, "addedSegment");
         Objects.requireNonNull(existingSegments, "existingSegments");
@@ -32,14 +42,12 @@ public final class StraightThroughConnectorPlanner {
                 ))
                 .filter(segment -> segment.trafficHandedness()
                         == addedSegment.trafficHandedness())
-                .filter(segment -> isStraightContinuation(
-                        nodeId,
-                        addedSegment,
-                        segment
-                ))
+                .filter(segment -> isStraightContinuation(nodeId, addedSegment, segment)
+                        && canBlendStraightGrade(nodeId, addedSegment, segment, junction))
                 .sorted(Comparator.comparing(RoadSegment::id))
                 .forEach(existing -> {
                     match(
+                            nodeId,
                             existing,
                             addedSegment,
                             incomingLanes(existing, nodeId),
@@ -49,6 +57,7 @@ public final class StraightThroughConnectorPlanner {
                             result
                     );
                     match(
+                            nodeId,
                             addedSegment,
                             existing,
                             incomingLanes(addedSegment, nodeId),
@@ -71,7 +80,17 @@ public final class StraightThroughConnectorPlanner {
         Objects.requireNonNull(second, "second");
         RoadVector firstOutward = outwardVector(first, nodeId);
         RoadVector secondOutward = outwardVector(second, nodeId);
-        return areStraightOpposite(firstOutward, secondOutward);
+        double lengths = firstOutward.horizontalLength() * secondOutward.horizontalLength();
+        if (lengths == 0.0) {
+            return false;
+        }
+        return (firstOutward.x() * secondOutward.x()
+                + firstOutward.z() * secondOutward.z()) / lengths <= MINIMUM_STRAIGHT_DOT;
+    }
+
+    boolean canBlendStraightGrade(RoadNodeId nodeId, RoadSegment first, RoadSegment second, boolean junction) {
+        return junction || first.presetSnapshot().surfaceBlockWidth() != second.presetSnapshot().surfaceBlockWidth()
+                || areStraightOpposite(outwardVector(first, nodeId), outwardVector(second, nodeId));
     }
 
     static boolean areStraightOpposite(RoadVector firstOutward, RoadVector secondOutward) {
@@ -90,6 +109,7 @@ public final class StraightThroughConnectorPlanner {
     }
 
     private static void match(
+            RoadNodeId nodeId,
             RoadSegment fromSegment,
             RoadSegment toSegment,
             List<RoadLane> incoming,
@@ -114,7 +134,7 @@ public final class StraightThroughConnectorPlanner {
                     candidate.from(),
                     toSegment,
                     candidate.to(),
-                    sharedNode(fromSegment, toSegment)
+                    nodeId
             )) {
                 continue;
             }
@@ -127,23 +147,6 @@ public final class StraightThroughConnectorPlanner {
                     )
             ));
         }
-    }
-
-    private static RoadNodeId sharedNode(
-            RoadSegment first,
-            RoadSegment second
-    ) {
-        if (first.startNodeId().equals(second.startNodeId())
-                || first.startNodeId().equals(second.endNodeId())) {
-            return first.startNodeId();
-        }
-        if (first.endNodeId().equals(second.startNodeId())
-                || first.endNodeId().equals(second.endNodeId())) {
-            return first.endNodeId();
-        }
-        throw new IllegalArgumentException(
-                "straight-through segments do not share a node"
-        );
     }
 
     private static List<RoadLane> incomingLanes(RoadSegment segment, RoadNodeId nodeId) {

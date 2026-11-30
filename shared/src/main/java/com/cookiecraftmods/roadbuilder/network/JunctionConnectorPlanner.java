@@ -58,7 +58,8 @@ public final class JunctionConnectorPlanner {
                     nodeId,
                     from,
                     incident.subList(index + 1, incident.size()),
-                    idSupplier
+                    idSupplier,
+                    incident.size() > 2
             )) {
                 add(result, movements, connector);
             }
@@ -76,39 +77,40 @@ public final class JunctionConnectorPlanner {
                         != toSegment.trafficHandedness()) {
                     continue;
                 }
-                List<RoadLane> outgoing = outgoing(toSegment, nodeId);
-                if (incoming.size() <= outgoing.size() || outgoing.isEmpty()) {
+                boolean straightContinuation = straight.isStraightContinuation(nodeId, fromSegment, toSegment);
+                if ((incident.size() > 2 && !straightContinuation)
+                        || (straightContinuation && !straight.canBlendStraightGrade(
+                                nodeId, fromSegment, toSegment, incident.size() > 2))) {
                     continue;
                 }
-                for (RoadLane from : incoming) {
-                    boolean alreadyConnected = result.stream().anyMatch(connector ->
-                            connector.fromLaneId().equals(from.id())
-                                    && laneSegments.get(connector.toLaneId())
-                                            .id().equals(toSegment.id()));
+                List<RoadLane> outgoing = outgoing(toSegment, nodeId);
+                boolean fromWiderSide = incoming.size() >= outgoing.size();
+                List<RoadLane> wider = fromWiderSide ? incoming : outgoing;
+                List<RoadLane> narrower = fromWiderSide ? outgoing : incoming;
+                for (RoadLane lane : wider) {
+                    boolean alreadyConnected = result.stream().anyMatch(connector -> fromWiderSide
+                            ? connector.fromLaneId().equals(lane.id())
+                                    && laneSegments.get(connector.toLaneId()).equals(toSegment)
+                            : connector.toLaneId().equals(lane.id())
+                                    && laneSegments.get(connector.fromLaneId()).equals(fromSegment));
                     if (alreadyConnected) {
                         continue;
                     }
-                    RoadLane nearest = outgoing.stream()
-                            .filter(to -> LaneConnectionCompatibility.canTransition(
-                                    from.component().type(), to.component().type()))
+                    RoadLane nearest = narrower.stream()
+                            .filter(other -> validContinuation(nodeId, fromSegment, toSegment,
+                                    fromWiderSide ? lane : other, fromWiderSide ? other : lane))
                             .min(Comparator
-                                    .comparingDouble((RoadLane to) ->
-                                            from.geometry().end().distanceTo(
-                                                    to.geometry().start()
-                                            ))
+                                    .comparingDouble((RoadLane other) -> fromWiderSide
+                                            ? lane.geometry().end().distanceTo(other.geometry().start())
+                                            : other.geometry().end().distanceTo(lane.geometry().start()))
                                     .thenComparing(RoadLane::id))
                             .orElse(null);
                     if (nearest != null) {
                         add(result, movements, new LaneConnector(
-                                Objects.requireNonNull(
-                                        idSupplier.get(),
-                                        "idSupplier returned null"
-                                ),
-                                from.id(),
-                                nearest.id(),
-                                LaneConnectorMovement.automatic(
-                                        LaneMovementType.MERGE
-                                )
+                                Objects.requireNonNull(idSupplier.get(), "idSupplier returned null"),
+                                fromWiderSide ? lane.id() : nearest.id(),
+                                fromWiderSide ? nearest.id() : lane.id(),
+                                LaneConnectorMovement.automatic(LaneMovementType.MERGE)
                         ));
                     }
                 }
@@ -133,6 +135,14 @@ public final class JunctionConnectorPlanner {
         }
         result.sort(Comparator.comparing(LaneConnector::id));
         return List.copyOf(result);
+    }
+
+    private static boolean validContinuation(
+            RoadNodeId nodeId, RoadSegment fromSegment, RoadSegment toSegment,
+            RoadLane from, RoadLane to
+    ) {
+        return LaneConnectionCompatibility.canTransition(from.component().type(), to.component().type())
+                && !MedianCrossingValidator.crossesMedian(fromSegment, from, toSegment, to, nodeId);
     }
 
     private static boolean validAtNode(

@@ -49,7 +49,9 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
         this.ledger = java.util.Objects.requireNonNull(ledger, "ledger");
         this.removedIds = Set.copyOf(removedIds);
         this.network = network;
-        this.roadDecorations = clearRoadDecorations ? new RoadDecorationLookup(this::retainedLayer, this::blockState) : null;
+        this.roadDecorations = clearRoadDecorations
+                ? new RoadDecorationLookup(this::retainedLayer, this::layerHistory, this::blockState)
+                : null;
     }
 
     public static MaterializationRebuildWorld forRoadConstruction(PlacementBlockWorld world,
@@ -191,6 +193,10 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
                 && ledger.operation(upper.operationId()).flatMap(PlacementOperation::materializationOwner).isPresent()
                 && BlockTransitionStateMatcher.matchesUpdateDrivenTarget(blockState(surface), upper.afterState())
                 && BlockTransitionStateMatcher.matchesUpdateDrivenTarget(blockState(support), lower.afterState());
+    }
+
+    private List<BlockChangeLayer> layerHistory(BlockPos position) {
+        return ledger.stack(position).map(PositionChangeStack::layers).orElse(List.of());
     }
 
     private BlockChangeLayer retainedLayer(BlockPos position) {

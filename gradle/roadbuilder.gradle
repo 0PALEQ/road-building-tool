@@ -96,8 +96,15 @@ def prepareGameTestRun = tasks.register("prepareGameTestRun", Copy) {
     into(layout.buildDirectory.dir("run/gameTest"))
 }
 
+// GameTest can leave SavedData behind when a test fails before its cleanup runs.
+def gameTestUniverse = layout.buildDirectory.dir("tmp/runGameTest/universe")
+def resetGameTestUniverse = tasks.register("resetGameTestUniverse", Delete) {
+    delete(gameTestUniverse)
+}
+
 tasks.named("runGameTest") {
-    dependsOn(prepareGameTestRun)
+    dependsOn(prepareGameTestRun, resetGameTestUniverse)
+    args("--universe", gameTestUniverse.get().asFile.absolutePath)
 }
 
 def roadBuilderServerBaselineDirectory = layout.buildDirectory.dir(

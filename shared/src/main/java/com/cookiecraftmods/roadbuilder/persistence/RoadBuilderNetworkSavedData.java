@@ -70,7 +70,7 @@ import java.util.Set;
 import java.util.UUID;
 
 public final class RoadBuilderNetworkSavedData extends RoadSavedData {
-    public static final int CURRENT_SCHEMA_VERSION = 7;
+    public static final int CURRENT_SCHEMA_VERSION = 8;
     public static final String DATA_NAME = "roadbuilder_road_graph";
 
     private static final int MAXIMUM_RESOURCE_ID_CHARACTERS = 128;

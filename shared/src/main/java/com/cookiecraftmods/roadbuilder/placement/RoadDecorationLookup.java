@@ -19,13 +19,16 @@ import java.util.function.Function;
 /** Recovers the footprints of road decorations using recorded block ownership. */
 final class RoadDecorationLookup {
     private final Function<BlockPos, BlockChangeLayer> retainedLayer;
+    private final Function<BlockPos, List<BlockChangeLayer>> layerHistory;
     private final Function<BlockPos, BlockState> visibleState;
     private final Set<BlockPos> checkedBases = new HashSet<>();
     private final Map<BlockPos, List<PlannedBlock>> decorationsByPosition = new HashMap<>();
 
     RoadDecorationLookup(Function<BlockPos, BlockChangeLayer> retainedLayer,
+            Function<BlockPos, List<BlockChangeLayer>> layerHistory,
             Function<BlockPos, BlockState> visibleState) {
         this.retainedLayer = retainedLayer;
+        this.layerHistory = layerHistory;
         this.visibleState = visibleState;
     }
 
@@ -46,12 +49,10 @@ final class RoadDecorationLookup {
                 break;
             }
             BlockPos base = position.subtract(offset);
-            if (checkedBases.contains(base)) {
+            if (!checkedBases.add(base)) {
                 continue;
             }
-            BlockChangeLayer baseLayer = retainedLayer.apply(base);
-            if (baseLayer != null && Templates.INDEX.footprintsByBase().containsKey(baseLayer.afterState().getBlock())) {
-                checkedBases.add(base);
+            for (BlockChangeLayer baseLayer : layerHistory.apply(base)) {
                 recordDecoration(base, baseLayer.afterState().getBlock());
             }
         }
@@ -71,14 +72,25 @@ final class RoadDecorationLookup {
 
     private void recordDecoration(BlockPos base, Block baseBlock) {
         for (List<PlannedBlock> template : Templates.INDEX.footprintsByBase().getOrDefault(baseBlock, List.of())) {
+            // A neighboring road can already cover part of this decoration.
+            // The complete footprint still exists in the ownership history.
             if (template.stream().allMatch(block ->
-                    isRecordedBlock(base.offset(block.position()), block.targetState().getBlock()))) {
+                    wasRecordedBlock(base.offset(block.position()), block.targetState().getBlock()))) {
                 List<PlannedBlock> decoration = template.stream().map(block ->
                         new PlannedBlock(base.offset(block.position()), block.targetState())).toList();
-                decoration.forEach(block -> decorationsByPosition.put(block.position(), decoration));
+                for (PlannedBlock block : decoration) {
+                    BlockPos position = block.position();
+                    if (isRecordedBlock(position, block.targetState().getBlock())) {
+                        decorationsByPosition.putIfAbsent(position, decoration);
+                    }
+                }
                 return;
             }
         }
+    }
+
+    private boolean wasRecordedBlock(BlockPos position, Block block) {
+        return layerHistory.apply(position).stream().anyMatch(layer -> layer.afterState().is(block));
     }
 
     private boolean isRecordedBlock(BlockPos position, Block block) {

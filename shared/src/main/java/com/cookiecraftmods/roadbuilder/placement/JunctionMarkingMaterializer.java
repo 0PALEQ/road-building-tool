@@ -66,10 +66,6 @@ public final class JunctionMarkingMaterializer {
             if (!approach.crosswalk()) {
                 continue;
             }
-            int halfWidth = Math.max(
-                    0,
-                    (int) Math.floor(approach.drivableHalfWidth() - 0.5)
-            );
             int maximumDistance = Math.max(
                     1,
                     (int) Math.floor(
@@ -82,14 +78,13 @@ public final class JunctionMarkingMaterializer {
                     Math.max(1, (int) Math.ceil(approach.trimDistance())) + 1
             );
             int crosswalkRows = largeIntersection ? 3 : 2;
-            var materials = resolveCrosswalkSurface(approach.segment());
-            if (materials instanceof RoadSurfaceResolver.Result.Failure failure) {
+            var materials = crosswalkSection(approach.segment());
+            if (materials.materials() instanceof RoadSurfaceResolver.Result.Failure failure) {
                 return new BlockPlanResult.Failure(failure.code());
             }
             addCrosswalk(crosswalkClearZones, crosswalks, approach.segment(),
                     approach.key().end() == ApproachEnd.START, crosswalkDistance,
-                    maximumDistance, crosswalkRows, halfWidth,
-                    ((RoadSurfaceResolver.Result.Success) materials).surface(),
+                    maximumDistance, crosswalkRows, materials,
                     (pos, cell) -> elevation.height(pos.getX() + 0.5, pos.getZ() + 0.5));
         }
         Map<BlockPos, PlannedBlock> blocks =
@@ -175,10 +170,38 @@ public final class JunctionMarkingMaterializer {
         return new BlockPlanResult.Success(BlockPlacementPlan.create(dimension, blocks.values()));
     }
 
-    private static RoadSurfaceResolver.Result resolveCrosswalkSurface(RoadSegment segment) {
+    private static CrosswalkSection crosswalkSection(RoadSegment segment) {
         var snapshot = segment.presetSnapshot();
         var style = snapshot.intersectionStyle();
         List<RoadSurfaceBand> bands = snapshot.surfaceBands();
+        List<RoadSurfaceRole> roles = snapshot.surfaceColumnRoles();
+        var source = snapshot.surfaceColumns();
+        int width = roles.size();
+        int firstRoad = 0;
+        while (firstRoad < width && !isRoadway(roles.get(firstRoad))) {
+            firstRoad++;
+        }
+        int lastRoad = width - 1;
+        while (lastRoad >= firstRoad && !isRoadway(roles.get(lastRoad))) {
+            lastRoad--;
+        }
+        int leftSidewalk = roles.indexOf(RoadSurfaceRole.SIDEWALK);
+        int rightSidewalk = roles.lastIndexOf(RoadSurfaceRole.SIDEWALK);
+        int first = firstRoad;
+        int last = lastRoad;
+        if (leftSidewalk >= 0 && leftSidewalk < firstRoad) {
+            first = leftSidewalk + 1;
+            while (first < firstRoad && roles.get(first) == RoadSurfaceRole.SIDEWALK) {
+                first++;
+            }
+        }
+        if (rightSidewalk > lastRoad && firstRoad < width) {
+            last = rightSidewalk - 1;
+            while (last > lastRoad && roles.get(last) == RoadSurfaceRole.SIDEWALK) {
+                last--;
+            }
+        }
+
         List<ResourceLocation> pavement = materialBlocks(bands, RoadSurfaceRole.PAVEMENT);
         if (pavement.isEmpty()) {
             pavement = List.of(snapshot.surfaceBlock());
@@ -188,20 +211,33 @@ public final class JunctionMarkingMaterializer {
         if (paint.isEmpty()) {
             paint = List.of(style.markingBlock().orElse(snapshot.surfaceBlock()));
         }
-        List<RoadSurfaceColumn> columns = new ArrayList<>(snapshot.surfaceBlockWidth());
-        for (RoadSurfaceBand band : bands) {
-            List<ResourceLocation> underlay = pavement;
-            if (band.role() == RoadSurfaceRole.PAVEMENT) {
-                underlay = band.blockSet();
-            } else if (!band.underlayBlockSet().isEmpty()) {
-                underlay = band.underlayBlockSet();
-            }
-            for (int index = 0; index < band.width(); index++) {
-                columns.add(new RoadSurfaceColumn(paint, underlay, RoadMarkingPattern.CONTINUOUS));
+        List<RoadSurfaceColumn> columns = new ArrayList<>(width);
+        for (int column = 0; column < width; column++) {
+            RoadSurfaceRole role = roles.get(column);
+            if (role == RoadSurfaceRole.PAVEMENT) {
+                columns.add(new RoadSurfaceColumn(paint, source.get(column).blocks(), RoadMarkingPattern.CONTINUOUS));
+            } else if (role == RoadSurfaceRole.MARKING) {
+                columns.add(new RoadSurfaceColumn(paint, source.get(column).underlayBlocks(), RoadMarkingPattern.CONTINUOUS));
+            } else {
+                // Carry the adjacent sidewalk through the verge, and use it as a refuge on
+                // a divided carriageway. With no sidewalk palette, continue the zebra.
+                int sidewalk = leftSidewalk;
+                if (rightSidewalk >= 0 && (leftSidewalk < 0
+                        || Math.abs(rightSidewalk - column) < Math.abs(leftSidewalk - column))) {
+                    sidewalk = rightSidewalk;
+                }
+                List<ResourceLocation> path = sidewalk < 0 ? pavement : source.get(sidewalk).blocks();
+                columns.add(new RoadSurfaceColumn(sidewalk < 0 ? paint : path, path, RoadMarkingPattern.CONTINUOUS));
             }
         }
-        return RoadSurfaceResolver.resolve(columns);
+        return new CrosswalkSection(first, last, RoadSurfaceResolver.resolve(columns));
     }
+
+    private static boolean isRoadway(RoadSurfaceRole role) {
+        return role == RoadSurfaceRole.PAVEMENT || role == RoadSurfaceRole.MARKING;
+    }
+
+    private record CrosswalkSection(int first, int last, RoadSurfaceResolver.Result materials) {}
 
     private static List<ResourceLocation> materialBlocks(List<RoadSurfaceBand> bands, RoadSurfaceRole role) {
         return bands.stream().filter(band -> band.role() == role)
@@ -242,26 +278,6 @@ public final class JunctionMarkingMaterializer {
                     BlockPlanFailureCode.INVALID_GEOMETRY
             );
         }
-        List<RoadSurfaceRole> roles = segment.presetSnapshot()
-                .surfaceColumnRoles();
-        int negativeSidewalk = 0;
-        while (negativeSidewalk < roles.size()
-                && roles.get(negativeSidewalk)
-                        == RoadSurfaceRole.SIDEWALK) {
-            negativeSidewalk++;
-        }
-        int positiveSidewalk = 0;
-        for (int index = roles.size() - 1;
-                index >= 0 && roles.get(index)
-                        == RoadSurfaceRole.SIDEWALK;
-                index--) {
-            positiveSidewalk++;
-        }
-        int drivableWidth = Math.max(
-                1,
-                roles.size() - negativeSidewalk - positiveSidewalk
-        );
-        int halfWidth = Math.max(0, (drivableWidth - 1) / 2);
         int maximumDistance = Math.max(
                 1,
                 (int) Math.floor(
@@ -271,13 +287,13 @@ public final class JunctionMarkingMaterializer {
         int startDistance = Math.min(2, maximumDistance);
         int rows = 2;
         Map<BlockPos, PlannedBlock> blocks = new LinkedHashMap<>();
-        var materials = resolveCrosswalkSurface(segment);
-        if (materials instanceof RoadSurfaceResolver.Result.Failure failure) {
+        var materials = crosswalkSection(segment);
+        if (materials.materials() instanceof RoadSurfaceResolver.Result.Failure failure) {
             return new BlockPlanResult.Failure(failure.code());
         }
         Map<BlockPos, PlannedBlock> stripes = new LinkedHashMap<>();
         addCrosswalk(blocks, stripes, segment, atStart, startDistance, maximumDistance, rows,
-                halfWidth, ((RoadSurfaceResolver.Result.Success) materials).surface(),
+                materials,
                 (pos, cell) -> cell.height());
         blocks.putAll(stripes);
         if (blocks.isEmpty()) {
@@ -416,18 +432,24 @@ public final class JunctionMarkingMaterializer {
 
     private static void addCrosswalk(Map<BlockPos, PlannedBlock> gaps, Map<BlockPos, PlannedBlock> stripes,
             RoadSegment segment, boolean atStart, int startDistance, int maximumDistance,
-            int rows, int halfWidth, ResolvedRoadSurface materials,
-            ToDoubleBiFunction<BlockPos, MarkingCell> surfaceHeight) {
+            int rows, CrosswalkSection section, ToDoubleBiFunction<BlockPos, MarkingCell> surfaceHeight) {
+        if (section.first() > section.last()) {
+            return;
+        }
+        var materials = ((RoadSurfaceResolver.Result.Success) section.materials()).surface();
         int endDistance = Math.min(maximumDistance, startDistance + rows * 2 - 2);
         double centerColumn = (materials.blockWidth() - 1) / 2.0;
-        rasterizePatch(segment, atStart, startDistance, endDistance, halfWidth).forEach((pos, cell) -> {
+        double left = centerColumn - section.first();
+        double right = centerColumn - section.last();
+        rasterizePatch(segment, atStart, startDistance, endDistance,
+                atStart ? right : -left, atStart ? left : -right).forEach((pos, cell) -> {
             double lateral = atStart ? cell.lateral() : -cell.lateral();
             int column = (int) Math.round(centerColumn - lateral);
             double height = surfaceHeight.applyAsDouble(pos, cell);
             var background = materials.targetCrosswalkPlacement(column, false, pos.getX(), pos.getZ(), height);
             BlockPos position = background.position();
             gaps.put(position, new PlannedBlock(position, background.state()));
-            if (isStripe(cell, halfWidth)) {
+            if ((column - section.first()) % 2 == 0) {
                 var stripe = materials.targetCrosswalkPlacement(column, true, pos.getX(), pos.getZ(), height);
                 stripes.put(position, new PlannedBlock(position, stripe.state()));
             }
@@ -445,8 +467,11 @@ public final class JunctionMarkingMaterializer {
             BlockState marking,
             boolean striped
     ) {
-        rasterizePatch(segment, atStart, startDistance, endDistance, halfWidth).forEach((pos, cell) -> {
-            if (!striped || isStripe(cell, halfWidth)) {
+        List<RoadSurfaceRole> roles = segment.presetSnapshot().surfaceColumnRoles();
+        double centerColumn = (roles.size() - 1) / 2.0;
+        rasterizePatch(segment, atStart, startDistance, endDistance, -halfWidth, halfWidth).forEach((pos, cell) -> {
+            int column = (int) Math.round(centerColumn - (atStart ? cell.lateral() : -cell.lateral()));
+            if (isRoadway(roles.get(column)) && (!striped || isStripe(cell, halfWidth))) {
                 blocks.add(new PlannedBlock(pos, marking));
             }
         });
@@ -457,7 +482,7 @@ public final class JunctionMarkingMaterializer {
     }
 
     private static Map<BlockPos, MarkingCell> rasterizePatch(RoadSegment segment, boolean atStart,
-            double startDistance, double endDistance, int halfWidth) {
+            double startDistance, double endDistance, double minLateral, double maxLateral) {
         ReferenceGeometry geometry = segment.referenceGeometry();
         double from = Math.min(startDistance, geometry.length());
         double to = Math.min(endDistance, geometry.length());
@@ -465,7 +490,7 @@ public final class JunctionMarkingMaterializer {
         // bends. Resolve overlapping columns by distance to the cell center.
         Map<BlockPos, MarkingCell> cells = new LinkedHashMap<>();
         int steps = Math.max(1, (int) Math.ceil((to - from) / 0.125));
-        int lateralSteps = halfWidth * 16;
+        int lateralSteps = Math.max(1, (int) Math.ceil((maxLateral - minLateral) / 0.125));
         for (int step = 0; step <= steps; step++) {
             double distance = from + (to - from) * step / steps;
             PathSample sample = geometry.sample(atStart
@@ -473,7 +498,7 @@ public final class JunctionMarkingMaterializer {
             RoadVector left = sample.tangent().horizontalLeftUnit()
                     .scale(atStart ? 1.0 : -1.0);
             for (int lateralStep = 0; lateralStep <= lateralSteps; lateralStep++) {
-                double lateral = -halfWidth + lateralStep * 0.125;
+                double lateral = minLateral + (maxLateral - minLateral) * lateralStep / lateralSteps;
                 RoadPoint point = sample.position().add(left.scale(lateral));
                 BlockPos pos = BlockPos.containing(point.x(),
                         Math.floor(point.y() + 0.5), point.z());

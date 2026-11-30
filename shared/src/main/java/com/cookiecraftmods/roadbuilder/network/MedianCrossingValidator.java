@@ -122,10 +122,9 @@ public final class MedianCrossingValidator {
             RoadLane lane,
             RoadNodeId nodeId
     ) {
-        boolean atStart = segment.startNodeId().equals(nodeId);
-        return atStart
-                ? lane.geometry().start()
-                : lane.geometry().end();
+        boolean leavesNode = segment.startNodeId().equals(nodeId)
+                == lane.component().direction().followsReferenceDirection();
+        return leavesNode ? lane.geometry().start() : lane.geometry().end();
     }
 
     private static RoadPoint nodePosition(

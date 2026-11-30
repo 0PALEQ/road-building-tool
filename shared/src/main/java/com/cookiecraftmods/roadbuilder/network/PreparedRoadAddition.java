@@ -9,8 +9,14 @@ public record PreparedRoadAddition(
         boolean createsRoad,
         List<RoadNode> nodes,
         RoadSegment segment,
-        List<LaneConnector> connectors
+        List<LaneConnector> connectors,
+        List<LaneConnectorId> removedConnectorIds
 ) {
+    public PreparedRoadAddition(long expectedRevision, Road road, boolean createsRoad,
+            List<RoadNode> nodes, RoadSegment segment, List<LaneConnector> connectors) {
+        this(expectedRevision, road, createsRoad, nodes, segment, connectors, List.of());
+    }
+
     public PreparedRoadAddition {
         if (expectedRevision < 0) {
             throw new IllegalArgumentException("expectedRevision must be non-negative");
@@ -24,5 +30,6 @@ public record PreparedRoadAddition(
         }
         Objects.requireNonNull(segment, "segment");
         connectors = List.copyOf(Objects.requireNonNull(connectors, "connectors"));
+        removedConnectorIds = List.copyOf(removedConnectorIds);
     }
 }

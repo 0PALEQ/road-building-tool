@@ -64,19 +64,16 @@ public final class LaneConnectorGeometryPlanner {
             );
         }
 
-        double handleLength = Math.max(
-                MINIMUM_HANDLE,
-                Math.min(
-                        chordLength * 0.45,
-                        Math.min(fromTrim, toTrim)
-                )
-        );
-        RoadPoint startControl = start.position().add(
-                horizontalUnit(start.tangent()).scale(handleLength)
-        );
-        RoadPoint endControl = end.position().add(
-                horizontalUnit(end.tangent()).scale(-handleLength)
-        );
+        RoadVector startDirection = horizontalUnit(start.tangent());
+        RoadVector endDirection = horizontalUnit(end.tangent());
+        double alignment = startDirection.x() * endDirection.x() + startDirection.z() * endDirection.z();
+        double turn = Math.acos(Math.max(-1.0, Math.min(1.0, alignment)));
+        // Use the cubic approximation to a circular turn, bounded by the two approach trims.
+        double quarterTurnCosine = Math.cos(turn / 4.0);
+        double turnHandle = chordLength / (3.0 * quarterTurnCosine * quarterTurnCosine);
+        double handleLength = Math.max(MINIMUM_HANDLE, Math.min(turnHandle, Math.min(fromTrim, toTrim)));
+        RoadPoint startControl = start.position().add(startDirection.scale(handleLength));
+        RoadPoint endControl = end.position().add(endDirection.scale(-handleLength));
         return new ConnectorGeometryPlan(
                 new CubicBezierGeometry(
                         start.position(),

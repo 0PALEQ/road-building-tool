@@ -17,6 +17,23 @@ final class LaneConnectorLaneMatcher {
             Collection<RoadLane> outgoing,
             PreferredSide preferredSide
     ) {
+        return match(incoming, outgoing, preferredSide, Integer.MAX_VALUE);
+    }
+
+    static List<Match> matchTurn(
+            Collection<RoadLane> incoming,
+            Collection<RoadLane> outgoing,
+            PreferredSide preferredSide
+    ) {
+        return match(incoming, outgoing, preferredSide, 1);
+    }
+
+    private static List<Match> match(
+            Collection<RoadLane> incoming,
+            Collection<RoadLane> outgoing,
+            PreferredSide preferredSide,
+            int maximumPairsPerType
+    ) {
         Objects.requireNonNull(incoming, "incoming");
         Objects.requireNonNull(outgoing, "outgoing");
         Objects.requireNonNull(preferredSide, "preferredSide");
@@ -49,10 +66,8 @@ final class LaneConnectorLaneMatcher {
                     type,
                     preferredSide
             );
-            int pairCount = Math.min(
-                    matchingIncoming.size(),
-                    matchingOutgoing.size()
-            );
+            int pairCount = Math.min(maximumPairsPerType,
+                    Math.min(matchingIncoming.size(), matchingOutgoing.size()));
             for (int index = 0; index < pairCount; index++) {
                 result.add(new Match(
                         matchingIncoming.get(index),

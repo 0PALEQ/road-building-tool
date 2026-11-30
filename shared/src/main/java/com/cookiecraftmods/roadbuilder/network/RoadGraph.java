@@ -899,44 +899,28 @@ public final class RoadGraph {
                 handedness,
                 laneIds
         );
-        List<LaneConnector> preparedConnectors = new ArrayList<>();
-        joinedStart.ifPresent(node -> preparedConnectors.addAll(
-                connectorsForAddedSegment(node.id(), segment, generated)
-        ));
-        joinedEnd.ifPresent(node -> preparedConnectors.addAll(
-                connectorsForAddedSegment(node.id(), segment, generated)
-        ));
+        Set<RoadNodeId> affectedNodes = new HashSet<>();
+        joinedStart.ifPresent(node -> affectedNodes.add(node.id()));
+        joinedEnd.ifPresent(node -> affectedNodes.add(node.id()));
+        List<LaneConnectorId> removedConnectors = new ArrayList<>();
+        List<LaneConnector> preparedConnectors = List.of();
+        if (!affectedNodes.isEmpty()) {
+            List<RoadSegment> resultingSegments = new ArrayList<>(segments.values());
+            resultingSegments.add(segment);
+            preparedConnectors = rebuildStraightConnectors(
+                    resultingSegments, affectedNodes, removedConnectors, generated, true);
+        }
         PreparedRoadAddition addition = new PreparedRoadAddition(
                 revision,
                 road,
                 createsRoad,
                 preparedNodes,
                 segment,
-                preparedConnectors
+                preparedConnectors,
+                removedConnectors
         );
         validateAddition(addition);
         return addition;
-    }
-
-    private List<LaneConnector> connectorsForAddedSegment(
-            RoadNodeId nodeId,
-            RoadSegment added,
-            Set<UUID> generated
-    ) {
-        List<RoadSegment> incident = new ArrayList<>(incidentSegments(nodeId));
-        incident.add(added);
-        Set<RoadLaneId> addedLaneIds = added.lanes().stream()
-                .map(RoadLane::id)
-                .collect(java.util.stream.Collectors.toUnmodifiableSet());
-        return new JunctionConnectorPlanner().plan(
-                nodeId,
-                incident,
-                connectors.values(),
-                () -> new LaneConnectorId(nextGeneratedId(generated))
-        ).stream().filter(connector ->
-                addedLaneIds.contains(connector.fromLaneId())
-                        || addedLaneIds.contains(connector.toLaneId())
-        ).toList();
     }
 
     public PreparedRoadNetworkMutation prepareRoadNetwork(
@@ -1397,7 +1381,7 @@ public final class RoadGraph {
                     addition.nodes(),
                     List.of(),
                     List.of(addition.segment()),
-                    List.of(),
+                    addition.removedConnectorIds(),
                     addition.connectors()
             ));
         }
@@ -1584,12 +1568,12 @@ public final class RoadGraph {
             ));
         }
 
-        List<LaneConnectorId> removedConnectorIds = connectors.values().stream()
+        List<LaneConnectorId> removedConnectorIds = new ArrayList<>(connectors.values().stream()
                 .filter(connector -> replacedLaneIds.contains(connector.fromLaneId())
                         || replacedLaneIds.contains(connector.toLaneId()))
                 .map(LaneConnector::id)
                 .sorted()
-                .toList();
+                .toList());
 
         Map<RoadSegmentId, RoadSegment> resultingSegments = new HashMap<>(segments);
         splits.forEach(split -> {
@@ -1603,7 +1587,8 @@ public final class RoadGraph {
                 resultingSegments.values(),
                 affectedNodeIds,
                 removedConnectorIds,
-                generated
+                generated,
+                true
         );
         PreparedRoadNetworkMutation mutation = new PreparedRoadNetworkMutation(
                 revision,
@@ -1792,6 +1777,7 @@ public final class RoadGraph {
         for (RoadLane lane : addition.segment().lanes()) {
             lanes.put(lane.id(), lane);
         }
+        addition.removedConnectorIds().forEach(connectors::remove);
         for (LaneConnector connector : addition.connectors()) {
             connectors.put(connector.id(), connector);
         }
@@ -1923,26 +1909,31 @@ public final class RoadGraph {
                 .filter(connector -> connector.movement().manual())
                 .sorted(Comparator.comparing(LaneConnector::id))
                 .toList();
-        List<LaneConnector> replacement = new ArrayList<>();
+        Map<String, LaneConnector> previous = new HashMap<>();
+        connectors.values().forEach(connector -> previous.put(movementKey(connector), connector));
+        Map<String, LaneConnector> replacement = new LinkedHashMap<>();
+        manual.forEach(connector -> replacement.put(movementKey(connector), connector));
+        Map<RoadNodeId, List<RoadSegment>> incidentByNode = new HashMap<>();
+        segments.values().forEach(segment -> {
+            incidentByNode.computeIfAbsent(segment.startNodeId(), id -> new ArrayList<>()).add(segment);
+            incidentByNode.computeIfAbsent(segment.endNodeId(), id -> new ArrayList<>()).add(segment);
+        });
         Set<UUID> generated = new HashSet<>();
         JunctionConnectorPlanner planner = new JunctionConnectorPlanner();
         for (RoadNode node : nodes.values().stream()
                 .sorted(Comparator.comparing(RoadNode::id))
                 .toList()) {
-            List<RoadSegment> incident = segments.values().stream()
-                    .filter(segment -> segment.startNodeId().equals(node.id())
-                            || segment.endNodeId().equals(node.id()))
-                    .sorted(Comparator.comparing(RoadSegment::id))
-                    .toList();
+            List<RoadSegment> incident = incidentByNode.getOrDefault(node.id(), List.of());
             if (incident.size() < 2) {
                 continue;
             }
-            replacement.addAll(planner.plan(
-                    node.id(),
-                    incident,
-                    manual,
-                    () -> new LaneConnectorId(nextGeneratedId(generated))
-            ));
+            for (LaneConnector connector : planner.plan(
+                    node.id(), incident, manual, () -> new LaneConnectorId(nextGeneratedId(generated)))) {
+                String movement = movementKey(connector);
+                LaneConnector old = previous.get(movement);
+                replacement.putIfAbsent(movement,
+                        old != null && old.movement().equals(connector.movement()) ? old : connector);
+            }
         }
         if (replacement.size() > limits.maximumConnectorCount()) {
             throw new IllegalStateException(
@@ -1955,15 +1946,14 @@ public final class RoadGraph {
                 roads.values(),
                 nodes.values(),
                 segments.values(),
-                replacement,
+                replacement.values(),
                 junctionDefinitions.values(),
                 limits,
                 () -> { }
         );
         changeListener.run();
         connectors.clear();
-        replacement.forEach(connector ->
-                connectors.put(connector.id(), connector));
+        replacement.values().forEach(connector -> connectors.put(connector.id(), connector));
         revision++;
     }
 
@@ -2034,6 +2024,14 @@ public final class RoadGraph {
         segment.lanes().stream().map(RoadLane::id).forEach(availableLaneIds::add);
         Set<LaneConnectorId> preparedConnectorIds = new HashSet<>();
         Set<String> preparedMovements = new HashSet<>();
+        Set<LaneConnectorId> removed = new HashSet<>(addition.removedConnectorIds());
+        for (LaneConnectorId id : removed) {
+            LaneConnector connector = connectors.get(id);
+            if (connector == null || connector.movement().manual()
+                    || (!connectorEndsAt(connector, start.id()) && !connectorEndsAt(connector, end.id()))) {
+                throw new IllegalArgumentException("invalid connector removal for added segment");
+            }
+        }
         for (LaneConnector connector : addition.connectors()) {
             if (!preparedConnectorIds.add(connector.id())
                     || connectors.containsKey(connector.id())) {
@@ -2047,19 +2045,18 @@ public final class RoadGraph {
                         "prepared connector references an unknown lane"
                 );
             }
-            if (segment.lanes().stream()
-                    .map(RoadLane::id)
-                    .noneMatch(id -> id.equals(connector.fromLaneId())
-                            || id.equals(connector.toLaneId()))) {
-                throw new IllegalArgumentException(
-                        "prepared connector does not involve the added segment"
-                );
+            RoadLane from = preparedLane(segment, connector.fromLaneId());
+            RoadLane to = preparedLane(segment, connector.toLaneId());
+            RoadSegment fromSegment = from.segmentId().equals(segment.id()) ? segment : segments.get(from.segmentId());
+            RoadSegment toSegment = to.segmentId().equals(segment.id()) ? segment : segments.get(to.segmentId());
+            RoadNodeId connectorNode = laneEnd(fromSegment, from);
+            if ((!connectorNode.equals(start.id()) && !connectorNode.equals(end.id()))
+                    || !connectorNode.equals(laneStart(toSegment, to))) {
+                throw new IllegalArgumentException("prepared connector is outside the affected nodes");
             }
-            String movement = connector.fromLaneId() + "->" + connector.toLaneId();
-            if (!preparedMovements.add(movement)
-                    || connectors.values().stream().anyMatch(existing ->
-                    existing.fromLaneId().equals(connector.fromLaneId())
-                            && existing.toLaneId().equals(connector.toLaneId()))) {
+            String movement = movementKey(connector);
+            if (!preparedMovements.add(movement) || connectors.values().stream().anyMatch(existing ->
+                    !removed.contains(existing.id()) && movementKey(existing).equals(movement))) {
                 throw new IllegalArgumentException("duplicate prepared lane movement");
             }
         }
@@ -2068,10 +2065,16 @@ public final class RoadGraph {
                 || (long) nodes.size() + addition.nodes().size() > limits.maximumNodeCount()
                 || (long) segments.size() + 1 > limits.maximumSegmentCount()
                 || (long) lanes.size() + segment.lanes().size() > limits.maximumLaneCount()
-                || (long) connectors.size() + addition.connectors().size()
+                || (long) connectors.size() - removed.size() + addition.connectors().size()
                 > limits.maximumConnectorCount()) {
             throw new IllegalStateException("prepared road would exceed graph limits");
         }
+    }
+
+    private RoadLane preparedLane(RoadSegment added, RoadLaneId id) {
+        RoadLane existing = lanes.get(id);
+        return existing != null ? existing : added.lanes().stream()
+                .filter(lane -> lane.id().equals(id)).findFirst().orElseThrow();
     }
 
     private void validateNetworkMutation(PreparedRoadNetworkMutation mutation) {
@@ -2269,13 +2272,21 @@ public final class RoadGraph {
             List<LaneConnectorId> removedConnectorIds,
             Set<UUID> generated
     ) {
-        Set<LaneConnectorId> removed = Set.copyOf(removedConnectorIds);
-        Set<String> movements = new HashSet<>();
+        return rebuildStraightConnectors(resultingSegments, affectedNodeIds, removedConnectorIds, generated, false);
+    }
+
+    private List<LaneConnector> rebuildStraightConnectors(
+            Collection<RoadSegment> resultingSegments,
+            Set<RoadNodeId> affectedNodeIds,
+            List<LaneConnectorId> removedConnectorIds,
+            Set<UUID> generated,
+            boolean removeObsolete
+    ) {
+        Set<LaneConnectorId> removed = new HashSet<>(removedConnectorIds);
+        Map<String, LaneConnector> existing = new HashMap<>();
         connectors.values().stream()
                 .filter(connector -> !removed.contains(connector.id()))
-                .forEach(connector -> movements.add(
-                        connector.fromLaneId() + "->" + connector.toLaneId()
-                ));
+                .forEach(connector -> existing.put(movementKey(connector), connector));
 
         JunctionConnectorPlanner planner = new JunctionConnectorPlanner();
         List<LaneConnector> rebuilt = new ArrayList<>();
@@ -2285,20 +2296,52 @@ public final class RoadGraph {
                             || segment.endNodeId().equals(nodeId))
                     .sorted(Comparator.comparing(RoadSegment::id))
                     .toList();
-            for (LaneConnector connector : planner.plan(
-                    nodeId,
-                    incident,
-                    connectors.values(),
-                    () -> new LaneConnectorId(nextGeneratedId(generated))
-            )) {
-                String movement = connector.fromLaneId() + "->"
-                        + connector.toLaneId();
-                if (movements.add(movement)) {
+            List<LaneConnector> planned = planner.plan(
+                    nodeId, incident, connectors.values(),
+                    () -> new LaneConnectorId(nextGeneratedId(generated)));
+            for (LaneConnector connector : planned) {
+                LaneConnector previous = existing.get(movementKey(connector));
+                if (previous == null) {
+                    rebuilt.add(connector);
+                } else if (removeObsolete && !previous.movement().equals(connector.movement())) {
+                    removed.add(previous.id());
                     rebuilt.add(connector);
                 }
             }
+            if (removeObsolete) {
+                Set<String> plannedMovements = planned.stream().map(RoadGraph::movementKey)
+                        .collect(java.util.stream.Collectors.toSet());
+                connectors.values().stream()
+                        .filter(connector -> !connector.movement().manual()
+                                && connectorEndsAt(connector, nodeId)
+                                && !plannedMovements.contains(movementKey(connector)))
+                        .map(LaneConnector::id).forEach(removed::add);
+            }
+        }
+        if (removeObsolete) {
+            removed.stream().filter(id -> !removedConnectorIds.contains(id)).sorted()
+                    .toList().forEach(removedConnectorIds::add);
         }
         return List.copyOf(rebuilt);
+    }
+
+    private boolean connectorEndsAt(LaneConnector connector, RoadNodeId nodeId) {
+        RoadLane lane = lanes.get(connector.fromLaneId());
+        return lane != null && laneEnd(segments.get(lane.segmentId()), lane).equals(nodeId);
+    }
+
+    private static RoadNodeId laneStart(RoadSegment segment, RoadLane lane) {
+        return lane.component().direction().followsReferenceDirection()
+                ? segment.startNodeId() : segment.endNodeId();
+    }
+
+    private static RoadNodeId laneEnd(RoadSegment segment, RoadLane lane) {
+        return lane.component().direction().followsReferenceDirection()
+                ? segment.endNodeId() : segment.startNodeId();
+    }
+
+    private static String movementKey(LaneConnector connector) {
+        return connector.fromLaneId() + "->" + connector.toLaneId();
     }
 
     private Optional<RoadNode> findNodeAt(RoadPoint point) {
