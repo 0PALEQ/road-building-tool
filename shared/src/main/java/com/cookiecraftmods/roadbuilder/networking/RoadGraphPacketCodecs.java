@@ -39,6 +39,7 @@ import com.cookiecraftmods.roadbuilder.preset.IntersectionControl;
 import com.cookiecraftmods.roadbuilder.preset.RoadClass;
 import com.cookiecraftmods.roadbuilder.preset.RoadClassification;
 import com.cookiecraftmods.roadbuilder.preset.RoadIntersectionStyle;
+import com.cookiecraftmods.roadbuilder.preset.RoadMaterialPalette;
 import com.cookiecraftmods.roadbuilder.preset.RoadMarkingPattern;
 import com.cookiecraftmods.roadbuilder.preset.MedianTrees;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceBand;
@@ -71,6 +72,7 @@ public final class RoadGraphPacketCodecs {
     private static final int FORMAT_V4_MARKER = 0x52424704;
     private static final int FORMAT_V5_MARKER = 0x52424705;
     private static final int FORMAT_V6_MARKER = 0x52424706;
+    private static final int FORMAT_V7_MARKER = 0x52424707;
 
     private static final double MAX_ABSOLUTE_COORDINATE = 30_000_000.0;
     private static final RoadGraphLimits WIRE_LIMITS = new RoadGraphLimits(
@@ -207,7 +209,7 @@ public final class RoadGraphPacketCodecs {
 
     static void writeSnapshot(FriendlyByteBuf buffer, RoadGraphSnapshot snapshot) {
         validateSnapshot(snapshot);
-        buffer.writeVarInt(FORMAT_V6_MARKER);
+        buffer.writeVarInt(FORMAT_V7_MARKER);
         PacketValidation.writeBoundedId(buffer, snapshot.dimension().location());
         buffer.writeVarLong(snapshot.revision());
 
@@ -335,7 +337,7 @@ public final class RoadGraphPacketCodecs {
 
     static void writeDelta(FriendlyByteBuf buffer, RoadGraphDelta delta) {
         validateDelta(delta);
-        buffer.writeVarInt(FORMAT_V6_MARKER);
+        buffer.writeVarInt(FORMAT_V7_MARKER);
         PacketValidation.writeBoundedId(buffer, delta.dimension().location());
         buffer.writeVarLong(delta.baseRevision());
         buffer.writeVarLong(delta.targetRevision());
@@ -523,6 +525,10 @@ public final class RoadGraphPacketCodecs {
         buffer.writeByte(preset.structure().serializedId());
         buffer.writeVarInt(preset.surfaceBlockWidth());
         PacketValidation.writeBoundedId(buffer, preset.surfaceBlock());
+        buffer.writeVarInt(preset.pavementBlocks().size() - 1);
+        for (int index = 1; index < preset.pavementBlocks().size(); index++) {
+            PacketValidation.writeBoundedId(buffer, preset.pavementBlocks().get(index));
+        }
         buffer.writeVarInt(preset.surfaceBands().size());
         for (RoadSurfaceBand band : preset.surfaceBands()) {
             buffer.writeByte(switch (band.role()) {
@@ -577,6 +583,14 @@ public final class RoadGraphPacketCodecs {
         RoadStructureSettings structure = RoadStructureSettings.fromSerializedId(buffer.readUnsignedByte());
         int surfaceWidth = buffer.readVarInt();
         ResourceLocation surfaceBlock = PacketValidation.readBoundedId(buffer, "surfaceBlock");
+        List<ResourceLocation> pavementBlocks = new ArrayList<>();
+        if (formatVersion >= 7) {
+            pavementBlocks.add(surfaceBlock);
+            int variantCount = readCount(buffer, 15, "variants in preset pavement");
+            for (int index = 0; index < variantCount; index++) {
+                pavementBlocks.add(PacketValidation.readBoundedId(buffer, "presetPavementBlock"));
+            }
+        }
         int surfaceBandCount = readCount(
                 buffer,
                 RoadPreset.MAXIMUM_SURFACE_BLOCK_WIDTH,
@@ -688,7 +702,9 @@ public final class RoadGraphPacketCodecs {
                         surfaceBands,
                         classification,
                         intersectionStyle,
-                        structure
+                        structure,
+                        formatVersion >= 7 ? pavementBlocks
+                                : RoadMaterialPalette.pavementUnderlay(surfaceBlock, surfaceBands)
                 ),
                 List.copyOf(laneIds)
         );
@@ -892,6 +908,9 @@ public final class RoadGraphPacketCodecs {
     private static int readFormatVersion(FriendlyByteBuf buffer) {
         int start = buffer.readerIndex();
         int marker = buffer.readVarInt();
+        if (marker == FORMAT_V7_MARKER) {
+            return 7;
+        }
         if (marker == FORMAT_V6_MARKER) {
             return 6;
         }

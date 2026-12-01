@@ -21,7 +21,8 @@ public record RoadPresetSnapshot(
         List<RoadSurfaceBand> surfaceBands,
         RoadClassification classification,
         RoadIntersectionStyle intersectionStyle,
-        RoadStructureSettings structure
+        RoadStructureSettings structure,
+        List<ResourceLocation> pavementBlocks
 ) {
     public RoadPresetSnapshot(
             int surfaceBlockWidth,
@@ -77,7 +78,15 @@ public record RoadPresetSnapshot(
 
     public RoadPresetSnapshot withStructure(RoadStructureSettings settings) {
         return new RoadPresetSnapshot(surfaceBlockWidth, surfaceBlock, lanes, surfaceBands,
-                classification, intersectionStyle, settings);
+                classification, intersectionStyle, settings, pavementBlocks);
+    }
+
+    public RoadPresetSnapshot(int surfaceBlockWidth, ResourceLocation surfaceBlock,
+            List<LaneComponent> lanes, List<RoadSurfaceBand> surfaceBands,
+            RoadClassification classification, RoadIntersectionStyle intersectionStyle,
+            RoadStructureSettings structure) {
+        this(surfaceBlockWidth, surfaceBlock, lanes, surfaceBands, classification, intersectionStyle,
+                structure, RoadMaterialPalette.pavementUnderlay(surfaceBlock, surfaceBands));
     }
 
     public RoadPresetSnapshot {
@@ -90,6 +99,11 @@ public record RoadPresetSnapshot(
             );
         }
         Objects.requireNonNull(surfaceBlock, "surfaceBlock");
+        pavementBlocks = List.copyOf(pavementBlocks);
+        if (pavementBlocks.isEmpty() || pavementBlocks.size() > 16 || !pavementBlocks.get(0).equals(surfaceBlock)
+                || pavementBlocks.stream().distinct().count() != pavementBlocks.size()) {
+            throw new IllegalArgumentException("pavementBlocks must contain 1 to 16 unique blocks starting with surfaceBlock");
+        }
         lanes = List.copyOf(Objects.requireNonNull(lanes, "lanes"));
         surfaceBands = Objects.requireNonNull(surfaceBands, "surfaceBands");
         if (surfaceBands.isEmpty()) {
@@ -142,7 +156,9 @@ public record RoadPresetSnapshot(
                 preset.lanes(),
                 bands,
                 preset.classification(),
-                preset.intersectionStyle()
+                preset.intersectionStyle(),
+                RoadStructureSettings.LEGACY,
+                pavement
         );
     }
 

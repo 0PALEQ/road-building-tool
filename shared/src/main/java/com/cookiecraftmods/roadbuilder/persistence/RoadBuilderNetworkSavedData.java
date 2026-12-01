@@ -40,6 +40,7 @@ import com.cookiecraftmods.roadbuilder.preset.IntersectionControl;
 import com.cookiecraftmods.roadbuilder.preset.RoadClass;
 import com.cookiecraftmods.roadbuilder.preset.RoadClassification;
 import com.cookiecraftmods.roadbuilder.preset.RoadIntersectionStyle;
+import com.cookiecraftmods.roadbuilder.preset.RoadMaterialPalette;
 import com.cookiecraftmods.roadbuilder.preset.MedianTrees;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceBand;
 import com.cookiecraftmods.roadbuilder.preset.RoadMarkingPattern;
@@ -104,6 +105,7 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
     private static final String SOURCE_REVISION_KEY = "source_revision";
     private static final String SURFACE_WIDTH_KEY = "surface_width";
     private static final String SURFACE_BLOCK_KEY = "surface_block";
+    private static final String PAVEMENT_BLOCKS_KEY = "pavement_blocks";
     private static final String SURFACE_BANDS_KEY = "surface_bands";
     private static final String BLOCK_KEY = "block";
     private static final String BLOCK_SET_KEY = "block_set";
@@ -588,6 +590,12 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
             tag.putBoolean("sunken_road", true);
         }
         tag.putString(SURFACE_BLOCK_KEY, snapshot.surfaceBlock().toString());
+        if (!snapshot.pavementBlocks().equals(RoadMaterialPalette.pavementUnderlay(
+                snapshot.surfaceBlock(), snapshot.surfaceBands()))) {
+            ListTag pavementBlocks = new ListTag();
+            snapshot.pavementBlocks().forEach(block -> pavementBlocks.add(StringTag.valueOf(block.toString())));
+            tag.put(PAVEMENT_BLOCKS_KEY, pavementBlocks);
+        }
 
         ListTag surfaceBands = new ListTag();
         for (RoadSurfaceBand band : snapshot.surfaceBands()) {
@@ -998,6 +1006,9 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
         }
         Set<String> presetKeys = new HashSet<>(graphSchemaVersion >= 2
                 ? PRESET_V2_KEYS : tag.contains(SURFACE_BANDS_KEY) ? PRESET_KEYS : LEGACY_PRESET_KEYS);
+        if (tag.contains(PAVEMENT_BLOCKS_KEY)) {
+            presetKeys.add(PAVEMENT_BLOCKS_KEY);
+        }
         if (tag.contains("sunken_road")) {
             presetKeys.add("sunken_road");
             if (!RoadNbtIo.contains(tag, "sunken_road", Tag.TAG_BYTE)
@@ -1148,7 +1159,10 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
                         surfaceBands,
                         classification,
                         intersectionStyle,
-                        structure
+                        structure,
+                        tag.contains(PAVEMENT_BLOCKS_KEY)
+                                ? readBlockSet(tag.get(PAVEMENT_BLOCKS_KEY), path + ".pavement_blocks")
+                                : RoadMaterialPalette.pavementUnderlay(surfaceBlock, surfaceBands)
                 )
         );
     }

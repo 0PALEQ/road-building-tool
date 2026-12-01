@@ -1656,7 +1656,11 @@ public final class RoadStructurePlanner {
                         && (surface.getY() - y <= DECK_THICKNESS
                         || world instanceof MaterializationRebuildWorld materialized
                         && materialized.sharesRoadMaterialization(surface, position));
-                if (ownSupport || state.is(Blocks.DIRT)) continue;
+                // Legacy ownership alone cannot distinguish dirt pavement from buried fill.
+                boolean unclassifiedFill = state.is(Blocks.DIRT)
+                        && !(world instanceof MaterializationRebuildWorld materialized
+                                && materialized.hasKnownRoadSurface(position));
+                if (ownSupport || unclassifiedFill) continue;
                 Ground ground = new Ground(position, true, fluidEncountered);
                 cache.put(key, ground);
                 return ground;

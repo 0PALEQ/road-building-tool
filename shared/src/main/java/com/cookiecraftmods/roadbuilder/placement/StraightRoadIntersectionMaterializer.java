@@ -121,10 +121,7 @@ public final class StraightRoadIntersectionMaterializer {
         var preset = primary.presetSnapshot();
         var style = preset.intersectionStyle();
         List<ResourceLocation> pavement = style.usesPavementOverride(preset.surfaceBlock())
-                ? List.of(style.pavementBlock()) : surfaceBlocks(incidentSegments, RoadSurfaceRole.PAVEMENT);
-        if (pavement.isEmpty()) {
-            pavement = List.of(preset.surfaceBlock());
-        }
+                ? List.of(style.pavementBlock()) : preset.pavementBlocks();
         List<ResourceLocation> sidewalk = surfaceBlocks(incidentSegments, RoadSurfaceRole.SIDEWALK);
         Set<BlockPos> unmarkable = new HashSet<>();
         BlockPlanResult surface = planSurface(dimension, node, incidentSegments, pavement,

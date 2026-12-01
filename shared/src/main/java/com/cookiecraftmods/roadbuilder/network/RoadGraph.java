@@ -1168,7 +1168,9 @@ public final class RoadGraph {
                 circulatingLanes,
                 preset.surfaceBands(),
                 preset.classification(),
-                preset.intersectionStyle()
+                preset.intersectionStyle(),
+                RoadStructureSettings.LEGACY,
+                preset.materialPalette().pavementBlocks()
         );
     }
 

@@ -141,7 +141,7 @@ class StraightRoadIntersectionMaterializerTest {
                 .filter(block -> Math.abs(block.position().getX() + 28) <= 2
                         && Math.abs(block.position().getZ() + 37) <= 2)
                 .map(block -> block.targetState().getBlock()).collect(Collectors.toSet());
-        assertEquals(Set.of(Blocks.COBBLESTONE, Blocks.ANDESITE, Blocks.STONE, Blocks.BRICKS), mixedCenter);
+        assertEquals(Set.of(Blocks.COBBLESTONE, Blocks.ANDESITE, Blocks.STONE), mixedCenter);
     }
 
     @Test

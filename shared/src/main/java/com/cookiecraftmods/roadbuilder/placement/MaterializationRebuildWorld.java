@@ -1,7 +1,11 @@
 package com.cookiecraftmods.roadbuilder.placement;
 
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
+import com.cookiecraftmods.roadbuilder.network.JunctionDefinition;
+import com.cookiecraftmods.roadbuilder.network.JunctionSolveResult;
+import com.cookiecraftmods.roadbuilder.network.JunctionSolver;
 import com.cookiecraftmods.roadbuilder.network.RoadGraphSnapshot;
+import com.cookiecraftmods.roadbuilder.network.RoadLane;
 import com.cookiecraftmods.roadbuilder.network.RoadSegment;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
@@ -15,19 +19,26 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** Read-only terrain and ownership view with any rebuilt operations virtually removed. */
 public final class MaterializationRebuildWorld implements PlacementBlockWorld {
     private static final ResourceLocation DIRT = MinecraftIds.id("minecraft", "dirt");
     private static final ResourceLocation GRASS = MinecraftIds.id("minecraft", "grass_block");
+    private static final ConstructionLimits SURFACE_LOOKUP_LIMITS = new ConstructionLimits(
+            ConstructionLimits.MAXIMUM_CONFIGURABLE_DISTANCE, Integer.MAX_VALUE,
+            ConstructionLimits.MAXIMUM_CONFIGURABLE_TOUCHED_CHUNKS,
+            ConstructionLimits.MAXIMUM_CONFIGURABLE_PLANNING_CANDIDATES);
 
     private final PlacementBlockWorld world;
     private final PlacementOwnershipLedger ledger;
     private final Set<PlacementOperationId> removedIds;
     private final RoadGraphSnapshot network;
     private final RoadDecorationLookup roadDecorations;
-    private final Map<RoadMaterializationOwner, Set<ResourceLocation>> usedEmbankmentMaterials = new HashMap<>();
+    private final Map<RoadMaterializationOwner, Set<ResourceLocation>> surfaceSoils = new HashMap<>();
+    private final Map<RoadMaterializationOwner, Optional<Set<BlockPos>>> surfaceFootprints = new HashMap<>();
     private final Map<BlockPos, BlockState> restoredStates = new HashMap<>();
     private Map<Long, Integer> restorationHeights;
 
@@ -129,7 +140,7 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
         if (layer == null || layer.afterState().isAir()) return false;
         BlockState visible = blockState(position);
         return PlacementOwnershipLedger.protectsVisibleRoad(layer.afterState(), visible)
-                && !isEmbankment(layer, visible)
+                && !isEmbankment(position, layer, visible)
                 && !isRoadDecoration(position);
     }
 
@@ -143,27 +154,33 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
         }
     }
 
-    private boolean isEmbankment(BlockChangeLayer layer, BlockState visible) {
-        if (network == null || !visible.is(layer.afterState().getBlock())) return false;
-        ResourceLocation material = visible.is(Blocks.DIRT) ? DIRT : visible.is(Blocks.GRASS_BLOCK) ? GRASS : null;
-        if (material == null) return false;
-        var owner = ledger.operation(layer.operationId()).flatMap(PlacementOperation::materializationOwner);
-        return owner.isPresent()
-                && !usedEmbankmentMaterials.computeIfAbsent(owner.orElseThrow(), this::surfaceSoils).contains(material);
+    private boolean isEmbankment(BlockPos position, BlockChangeLayer layer, BlockState visible) {
+        BlockState placed = layer.afterState();
+        ResourceLocation material = placed.is(Blocks.DIRT) ? DIRT : placed.is(Blocks.GRASS_BLOCK) ? GRASS : null;
+        if (material == null || network == null
+                || !BlockTransitionStateMatcher.matchesUpdateDrivenTarget(visible, placed)) return false;
+        var owner = materializationOwner(layer);
+        if (owner == null) return false;
+        // A preset can use the same soil for its surface and the fill below or beside it.
+        return !surfaceSoils.computeIfAbsent(owner, this::surfaceSoils).contains(material)
+                || surfaceFootprints.computeIfAbsent(owner, this::surfaceFootprint)
+                        .map(footprint -> !footprint.contains(position)).orElse(false);
+    }
+
+    boolean hasKnownRoadSurface(BlockPos position) {
+        var layer = retainedLayer(position);
+        var owner = layer == null ? null : materializationOwner(layer);
+        return network != null && owner != null && surfaceFootprints.computeIfAbsent(owner, this::surfaceFootprint)
+                .map(footprint -> footprint.contains(position)).orElse(false);
+    }
+
+    private RoadMaterializationOwner materializationOwner(BlockChangeLayer layer) {
+        return ledger.operation(layer.operationId()).flatMap(PlacementOperation::materializationOwner).orElse(null);
     }
 
     private Set<ResourceLocation> surfaceSoils(RoadMaterializationOwner owner) {
         boolean junction = owner.type() == RoadMaterializationOwner.Type.NODE;
-        List<RoadSegment> segments;
-        if (junction) {
-            var node = owner.nodeId();
-            segments = network.segments().values().stream()
-                    .filter(segment -> segment.startNodeId().equals(node) || segment.endNodeId().equals(node))
-                    .toList();
-        } else {
-            var segment = network.segments().get(owner.segmentId());
-            segments = segment == null ? List.of() : List.of(segment);
-        }
+        List<RoadSegment> segments = ownerSegments(owner);
         // Without the owning surface recipe, a soil block could be pavement or a median.
         if (segments.isEmpty()) return Set.of(DIRT, GRASS);
 
@@ -176,6 +193,7 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
             }
             if (junction) {
                 var style = preset.intersectionStyle();
+                materials.addAll(preset.pavementBlocks());
                 materials.add(style.pavementBlock());
                 style.markingBlock().ifPresent(materials::add);
                 style.crosswalkBlock().ifPresent(materials::add);
@@ -184,6 +202,45 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
         }
         materials.retainAll(Set.of(DIRT, GRASS));
         return Set.copyOf(materials);
+    }
+
+    private List<RoadSegment> ownerSegments(RoadMaterializationOwner owner) {
+        if (owner.type() == RoadMaterializationOwner.Type.SEGMENT) {
+            var segment = network.segments().get(owner.segmentId());
+            return segment == null ? List.of() : List.of(segment);
+        }
+        var node = owner.nodeId();
+        return network.segments().values().stream()
+                .filter(segment -> segment.startNodeId().equals(node) || segment.endNodeId().equals(node))
+                .toList();
+    }
+
+    private Optional<Set<BlockPos>> surfaceFootprint(RoadMaterializationOwner owner) {
+        List<RoadSegment> segments = ownerSegments(owner);
+        BlockPlanResult surface;
+        if (owner.type() == RoadMaterializationOwner.Type.SEGMENT) {
+            if (segments.isEmpty()) return Optional.empty();
+            surface = new StraightRoadSegmentMaterializer().plan(dimension(), segments.get(0), SURFACE_LOOKUP_LIMITS);
+        } else {
+            var node = network.nodes().get(owner.nodeId());
+            if (node == null) return Optional.empty();
+            var definition = network.junctionDefinitions().getOrDefault(node.id(), JunctionDefinition.automatic(node.id()));
+            if (!(new JunctionSolver().solve(node, segments, definition) instanceof JunctionSolveResult.Success solved)) {
+                return Optional.empty();
+            }
+            var primary = solved.approaches().stream().filter(approach -> approach.primary())
+                    .map(approach -> approach.segment()).findFirst().orElse(segments.get(0));
+            var lanes = segments.stream().flatMap(segment -> segment.lanes().stream())
+                    .map(RoadLane::id).collect(Collectors.toSet());
+            var connectors = network.connectors().values().stream()
+                    .filter(connector -> lanes.contains(connector.fromLaneId()) && lanes.contains(connector.toLaneId()))
+                    .toList();
+            surface = new StraightRoadIntersectionMaterializer().planWithMarkings(dimension(), node, segments,
+                    primary, SURFACE_LOOKUP_LIMITS.maximumAffectedBlocks(),
+                    SURFACE_LOOKUP_LIMITS.maximumPlanningCandidates(), definition, connectors);
+        }
+        return surface instanceof BlockPlanResult.Success success
+                ? Optional.of(BlockPositionSets.nonAirTargets(success.plan())) : Optional.empty();
     }
 
     boolean sharesRoadMaterialization(BlockPos surface, BlockPos support) {

@@ -1595,7 +1595,7 @@ class RoadStructurePlannerTest {
     }
 
     @Test
-    void ownedEmbankmentDoesNotBlockAConnectionButGrassPavementDoes() {
+    void ownedEmbankmentDoesNotBlockAConnectionButSoilPavementDoes() {
         var floor = new BlockPos(806, 66, 485);
         var embankment = floor.below(2);
         var grass = Blocks.GRASS_BLOCK.defaultBlockState();
@@ -1634,7 +1634,8 @@ class RoadStructurePlannerTest {
                         var result = success(new RoadStructurePlanner().addStructures(surface, nested, List.of(span),
                                 nested::isMaterializedRoadPosition, 1_000));
                         assertBlock(result, floor, Blocks.GRAY_CONCRETE);
-                    } else if (soil.equals(grass) && isPavement) {
+                    } else if (isPavement && (soil.equals(grass)
+                            || owner.type() == RoadMaterializationOwner.Type.SEGMENT)) {
                         assertEquals(new BlockPlanResult.Failure(BlockPlanFailureCode.EXCAVATION_OBSTRUCTED),
                                 new RoadStructurePlanner().addStructures(surface, nested, List.of(span),
                                         nested::isMaterializedRoadPosition, 1_000));
@@ -1642,6 +1643,49 @@ class RoadStructurePlannerTest {
                 }
             }
         }
+    }
+
+    @Test
+    void connectionCanUseTheEmbankmentOfARoadWithAGrassMedian() {
+        var surfaceY = 162;
+        var floor = new BlockPos(48032, surfaceY, 18628);
+        var fill = floor.below(2);
+        var median = fill.north(2);
+        var grass = Blocks.GRASS_BLOCK.defaultBlockState();
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var world = new MapWorld(159);
+        world.states.put(fill, grass);
+        world.states.put(median, grass);
+        var oldGeometry = new StraightGeometry(new RoadPoint(48025.5, surfaceY - 2, 18626.5),
+                new RoadPoint(48040.5, surfaceY - 2, 18626.5));
+        var segmentId = RoadSegmentId.create();
+        var existing = RoadSegment.straight(segmentId, RoadId.create(), RoadNodeId.create(), RoadNodeId.create(),
+                oldGeometry, MinecraftIds.id("roadbuilder", "grass_median"), 1,
+                new RoadPresetSnapshot(3, asphalt,
+                        List.of(new LaneComponent(LaneType.VEHICLE, 1, 1, LaneTravelDirection.FORWARD)),
+                        List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 1, asphalt),
+                                new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 1,
+                                        MinecraftIds.id("minecraft", "grass_block")),
+                                new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 1, asphalt))),
+                TrafficHandedness.RHT, List.of(RoadLaneId.create()));
+        var snapshot = new RoadGraphSnapshot(Level.OVERWORLD, 1, Map.of(), Map.of(),
+                Map.of(segmentId, existing), Map.of(), Map.of());
+        var operation = PlacementOperationId.create();
+        var layer = PositionChangeStack.of(new BlockChangeLayer(operation, Blocks.AIR.defaultBlockState(), grass));
+        var ledger = PlacementOwnershipLedger.restore(Level.OVERWORLD, Map.of(fill, layer, median, layer),
+                Map.of(operation, RoadMaterializationOwner.segment(segmentId)), () -> {});
+        var view = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), snapshot);
+        assertTrue(view.isMaterializedRoadPosition(median));
+
+        var newGeometry = new StraightGeometry(new RoadPoint(48029.5, surfaceY, 18628.5),
+                new RoadPoint(48035.5, surfaceY, 18628.5));
+        var span = new RoadStructurePlanner.StructureSpan(newGeometry, 1, List.of(), RoadStructureSettings.BASIC, null);
+        var surface = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(floor, Blocks.GRAY_CONCRETE.defaultBlockState())));
+        var plan = success(new RoadStructurePlanner().addStructures(surface, view, List.of(span),
+                view::isMaterializedRoadPosition, 1_000));
+        assertBlock(plan, floor.below(), Blocks.DIRT);
+        assertFalse(plan.positions().contains(fill));
     }
 
     @Test

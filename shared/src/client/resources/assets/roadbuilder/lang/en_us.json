@@ -400,7 +400,7 @@
   "screen.roadbuilder.preset_editor.retry": "Retry",
   "screen.roadbuilder.preset_editor.status.editing_copy": "Editing world-authored copy %s",
   "screen.roadbuilder.preset_editor.new_road": "New Road",
-  "screen.roadbuilder.preset_editor.blend_road_pavement": "Blend Road Pavement",
+  "screen.roadbuilder.preset_editor.inherit_road_pavement": "Use Preset Pavement",
   "screen.roadbuilder.preset_editor.inherit_crosswalk_material": "Use Road Marking Materials",
   "screen.roadbuilder.preset_editor.status.new_road": "Edit and save your new road.",
   "screen.roadbuilder.preset_editor.error.save_unsupported": "This server does not support saving road presets.",

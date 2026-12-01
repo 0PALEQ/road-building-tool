@@ -609,7 +609,7 @@ public final class RoadPresetEditorScreen extends RoadBuilderScreen {
                 addPanelWidget(field);
             } else {
                 addButton(new UiRectangle(content.x(), y, content.width() - toggleWidth, 24),
-                        Component.translatable(KEY + (automaticPavement ? "blend_road_pavement"
+                        Component.translatable(KEY + (automaticPavement ? "inherit_road_pavement"
                                 : material == RoadPresetEditorJunctionMaterial.CROSSWALK
                                         ? "inherit_crosswalk_material" : "no_material")),
                         RoadTextButton.Style.NORMAL, canMutate(),
