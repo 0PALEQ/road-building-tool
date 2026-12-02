@@ -114,13 +114,13 @@ final class RoadGraphSynchronizer {
             byte[] encoded
     ) {
         int chunkSize = RoadGraphSnapshotChunkS2CPacket.MAXIMUM_CHUNK_BYTES;
-        int chunkCount = (encoded.length + chunkSize - 1) / chunkSize;
+        int chunkCount = (encoded.length - 1) / chunkSize + 1;
         UUID transferId = UUID.randomUUID();
         CRC32 crc = new CRC32();
         crc.update(encoded);
         for (int index = 0; index < chunkCount; index++) {
             int start = index * chunkSize;
-            int end = Math.min(encoded.length, start + chunkSize);
+            int end = start + Math.min(chunkSize, encoded.length - start);
             RoadServerTransport.send(
                     player,
                     RoadGraphSnapshotChunkS2CPacket.current(

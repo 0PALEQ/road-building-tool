@@ -2,11 +2,11 @@ package com.cookiecraftmods.roadbuilder.placement;
 
 public record PlacementOwnershipLimits(
         int maximumPositionCount,
-        int maximumTotalLayerCount,
+        long maximumTotalLayerCount,
         int maximumStackDepth
 ) {
-    public static final int DEFAULT_MAXIMUM_POSITION_COUNT = 8_000_000;
-    public static final int DEFAULT_MAXIMUM_TOTAL_LAYER_COUNT = 16_000_000;
+    public static final int DEFAULT_MAXIMUM_POSITION_COUNT = Integer.MAX_VALUE;
+    public static final long DEFAULT_MAXIMUM_TOTAL_LAYER_COUNT = Long.MAX_VALUE;
     public static final int DEFAULT_MAXIMUM_STACK_DEPTH = 256;
 
     public PlacementOwnershipLimits {

@@ -14,7 +14,8 @@ public record RoadGraphSnapshotS2CPacket(
 ) implements RoadPacket {
     public static final int CURRENT_PROTOCOL_VERSION = PacketValidation.PROTOCOL_VERSION;
     public static final int MAX_PAYLOAD_BYTES = 1_048_576;
-    public static final int MAX_TRANSFER_BYTES = 64 * 1024 * 1024;
+    // A snapshot transfer uses a single byte array and int-sized wire lengths.
+    public static final int MAX_TRANSFER_BYTES = Integer.MAX_VALUE - 8;
 
     public static final RoadPacketType<RoadGraphSnapshotS2CPacket> TYPE = RoadPacketType.create(
             MinecraftIds.id("roadbuilder", "road_graph_snapshot_v2"),

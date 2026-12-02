@@ -22,7 +22,7 @@ public record RoadGraphSnapshotChunkS2CPacket(
 ) implements RoadPacket {
     public static final int MAXIMUM_CHUNK_BYTES = 64 * 1024;
     public static final int MAXIMUM_CHUNK_COUNT =
-            RoadGraphSnapshotS2CPacket.MAX_TRANSFER_BYTES / MAXIMUM_CHUNK_BYTES;
+            (RoadGraphSnapshotS2CPacket.MAX_TRANSFER_BYTES - 1) / MAXIMUM_CHUNK_BYTES + 1;
     public static final RoadPacketType<RoadGraphSnapshotChunkS2CPacket> TYPE =
             RoadPacketType.create(
                     MinecraftIds.id(
@@ -45,7 +45,8 @@ public record RoadGraphSnapshotChunkS2CPacket(
                 || chunkIndex < 0 || chunkIndex >= chunkCount) {
             throw new IllegalArgumentException("invalid snapshot chunk index/count");
         }
-        if (totalBytes < 1
+        if (totalBytes < chunkCount
+                || totalBytes > (long) chunkCount * MAXIMUM_CHUNK_BYTES
                 || totalBytes > RoadGraphSnapshotS2CPacket.MAX_TRANSFER_BYTES) {
             throw new IllegalArgumentException(
                     "invalid snapshot transfer size"

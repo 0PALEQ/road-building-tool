@@ -32,7 +32,7 @@ public final class PlacementOwnershipLedger {
     private final Map<RoadMaterializationOwner, PlacementOperationId> materializations =
             new HashMap<>();
     private long revision;
-    private int totalLayerCount;
+    private long totalLayerCount;
 
     public PlacementOwnershipLedger(ResourceKey<Level> dimension) {
         this(dimension, PlacementOwnershipLimits.defaults(), () -> { });
@@ -82,7 +82,7 @@ public final class PlacementOwnershipLedger {
             if (stack.layers().size() > ledger.limits.maximumStackDepth()) {
                 throw new IllegalArgumentException("Restored ownership stack depth exceeds its limit");
             }
-            if ((long) ledger.totalLayerCount + stack.layers().size()
+            if (ledger.totalLayerCount + stack.layers().size()
                     > ledger.limits.maximumTotalLayerCount()) {
                 throw new IllegalArgumentException("Restored ownership layer count exceeds its limit");
             }
@@ -181,7 +181,7 @@ public final class PlacementOwnershipLedger {
         return positions.size();
     }
 
-    public int totalLayerCount() {
+    public long totalLayerCount() {
         return totalLayerCount;
     }
 
@@ -259,7 +259,7 @@ public final class PlacementOwnershipLedger {
                 new HashMap<>(operations);
         Map<RoadMaterializationOwner, PlacementOperationId>
                 candidateMaterializations = new HashMap<>(materializations);
-        int candidateLayerCount = totalLayerCount;
+        long candidateLayerCount = totalLayerCount;
         Set<PlacementOperationId> sources = new HashSet<>();
 
         for (OperationMaterializationRepartition repartition : repartitions) {
@@ -279,7 +279,7 @@ public final class PlacementOwnershipLedger {
             Set<BlockPos> covered = new HashSet<>();
             Set<PlacementOperationId> partitionIds = new HashSet<>();
             Set<RoadMaterializationOwner> partitionOwners = new HashSet<>();
-            int replacementLayerCount = 0;
+            long replacementLayerCount = 0;
             Map<PlacementOperationId, Set<BlockPos>> partitionPositions = new HashMap<>();
             for (MaterializationPartition partition : repartition.partitions()) {
                 if (!partitionIds.add(partition.operationId())
@@ -407,7 +407,7 @@ public final class PlacementOwnershipLedger {
                 new HashMap<>(operations);
         Map<RoadMaterializationOwner, PlacementOperationId>
                 candidateMaterializations = new HashMap<>(materializations);
-        int candidateLayerCount = totalLayerCount;
+        long candidateLayerCount = totalLayerCount;
 
         PlacementOperation overlay = candidateOperations.get(overlayOperationId);
         if (overlay == null) {
@@ -467,7 +467,7 @@ public final class PlacementOwnershipLedger {
         Set<RoadMaterializationOwner> partitionOwners = new HashSet<>();
         Map<BlockPos, List<MaterializationPartition>> partitionsByPosition =
                 new HashMap<>();
-        int replacementLayerCount = 0;
+        long replacementLayerCount = 0;
         for (MaterializationPartition partition : retainedPartitions) {
             if (!partitionIds.add(partition.operationId())
                     || candidateOperations.containsKey(partition.operationId())) {
@@ -599,7 +599,7 @@ public final class PlacementOwnershipLedger {
             }
         }
         return (long) positions.size() + addedPositions <= limits.maximumPositionCount()
-                && (long) totalLayerCount + plan.affectedBlockCount()
+                && totalLayerCount + plan.affectedBlockCount()
                 <= limits.maximumTotalLayerCount();
     }
 

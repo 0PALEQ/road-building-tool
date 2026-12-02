@@ -54,18 +54,14 @@ import io.netty.buffer.Unpooled;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 public final class RoadGraphPacketCodecs {
-    // Synchronization must accept the same graph sizes as persistence.
-    static final int MAXIMUM_ROAD_COUNT = RoadGraphLimits.DEFAULT_MAXIMUM_ROAD_COUNT;
-    static final int MAXIMUM_NODE_COUNT = RoadGraphLimits.DEFAULT_MAXIMUM_NODE_COUNT;
-    static final int MAXIMUM_SEGMENT_COUNT = RoadGraphLimits.DEFAULT_MAXIMUM_SEGMENT_COUNT;
-    static final int MAXIMUM_LANE_COUNT = RoadGraphLimits.DEFAULT_MAXIMUM_LANE_COUNT;
-    static final int MAXIMUM_CONNECTOR_COUNT = RoadGraphLimits.DEFAULT_MAXIMUM_CONNECTOR_COUNT;
     static final int MAXIMUM_LANES_PER_SEGMENT = 64;
     private static final int FORMAT_V2_MARKER = 0x52424702;
     private static final int FORMAT_V3_MARKER = 0x52424703;
@@ -75,13 +71,6 @@ public final class RoadGraphPacketCodecs {
     private static final int FORMAT_V7_MARKER = 0x52424707;
 
     private static final double MAX_ABSOLUTE_COORDINATE = 30_000_000.0;
-    private static final RoadGraphLimits WIRE_LIMITS = new RoadGraphLimits(
-            MAXIMUM_ROAD_COUNT,
-            MAXIMUM_NODE_COUNT,
-            MAXIMUM_SEGMENT_COUNT,
-            MAXIMUM_LANE_COUNT,
-            MAXIMUM_CONNECTOR_COUNT
-    );
 
     private RoadGraphPacketCodecs() {
     }
@@ -126,16 +115,6 @@ public final class RoadGraphPacketCodecs {
     static void validateSnapshot(RoadGraphSnapshot snapshot) {
         Objects.requireNonNull(snapshot, "snapshot");
         PacketValidation.requireBoundedId(snapshot.dimension().location(), "dimension");
-        requireCount(snapshot.roads().size(), MAXIMUM_ROAD_COUNT, "road");
-        requireCount(snapshot.nodes().size(), MAXIMUM_NODE_COUNT, "node");
-        requireCount(snapshot.segments().size(), MAXIMUM_SEGMENT_COUNT, "segment");
-        requireCount(snapshot.lanes().size(), MAXIMUM_LANE_COUNT, "lane");
-        requireCount(snapshot.connectors().size(), MAXIMUM_CONNECTOR_COUNT, "connector");
-        requireCount(
-                snapshot.junctionDefinitions().size(),
-                MAXIMUM_NODE_COUNT,
-                "junction definition"
-        );
         for (RoadSegment segment : snapshot.segments().values()) {
             requireCount(
                     segment.lanes().size(),
@@ -152,7 +131,7 @@ public final class RoadGraphPacketCodecs {
                 snapshot.segments().values(),
                 snapshot.connectors().values(),
                 snapshot.junctionDefinitions().values(),
-                WIRE_LIMITS,
+                RoadGraphLimits.defaults(),
                 () -> {
                 }
         ).snapshot();
@@ -164,46 +143,12 @@ public final class RoadGraphPacketCodecs {
     static void validateDelta(RoadGraphDelta delta) {
         Objects.requireNonNull(delta, "delta");
         PacketValidation.requireBoundedId(delta.dimension().location(), "dimension");
-        requireCount(delta.roads().size(), MAXIMUM_ROAD_COUNT, "upserted road");
-        requireCount(delta.removedRoadIds().size(), MAXIMUM_ROAD_COUNT, "removed road");
-        requireCount(delta.nodes().size(), MAXIMUM_NODE_COUNT, "upserted node");
-        requireCount(delta.removedNodeIds().size(), MAXIMUM_NODE_COUNT, "removed node");
-        requireCount(delta.segments().size(), MAXIMUM_SEGMENT_COUNT, "upserted segment");
-        requireCount(
-                delta.removedSegmentIds().size(),
-                MAXIMUM_SEGMENT_COUNT,
-                "removed segment"
-        );
-        requireCount(
-                delta.connectors().size(),
-                MAXIMUM_CONNECTOR_COUNT,
-                "upserted connector"
-        );
-        requireCount(
-                delta.removedConnectorIds().size(),
-                MAXIMUM_CONNECTOR_COUNT,
-                "removed connector"
-        );
-        requireCount(
-                delta.junctionDefinitions().size(),
-                MAXIMUM_NODE_COUNT,
-                "upserted junction definition"
-        );
-        requireCount(
-                delta.removedJunctionDefinitionNodeIds().size(),
-                MAXIMUM_NODE_COUNT,
-                "removed junction definition"
-        );
-
-        int laneCount = 0;
         for (RoadSegment segment : delta.segments().values()) {
             requireCount(
                     segment.lanes().size(),
                     MAXIMUM_LANES_PER_SEGMENT,
                     "lanes in segment " + segment.id()
             );
-            laneCount += segment.lanes().size();
-            requireCount(laneCount, MAXIMUM_LANE_COUNT, "upserted lane");
         }
     }
 
@@ -251,7 +196,7 @@ public final class RoadGraphPacketCodecs {
             throw new IllegalArgumentException("road graph revision must be non-negative");
         }
 
-        int roadCount = readCount(buffer, MAXIMUM_ROAD_COUNT, "road");
+        int roadCount = readGraphEntryCount(buffer, "road");
         List<Road> roads = new ArrayList<>(roadCount);
         Map<RoadId, Road> roadsById = new HashMap<>(roadCount);
         for (int index = 0; index < roadCount; index++) {
@@ -263,20 +208,17 @@ public final class RoadGraphPacketCodecs {
             roads.add(road);
         }
 
-        int nodeCount = readCount(buffer, MAXIMUM_NODE_COUNT, "node");
+        int nodeCount = readGraphEntryCount(buffer, "node");
         List<RoadNode> nodes = new ArrayList<>(nodeCount);
         for (int index = 0; index < nodeCount; index++) {
             RoadNodeId nodeId = new RoadNodeId(buffer.readUUID());
             nodes.add(new RoadNode(nodeId, readPoint(buffer)));
         }
 
-        int segmentCount = readCount(buffer, MAXIMUM_SEGMENT_COUNT, "segment");
+        int segmentCount = readGraphEntryCount(buffer, "segment");
         List<RoadSegment> segments = new ArrayList<>(segmentCount);
-        int totalLaneCount = 0;
         for (int index = 0; index < segmentCount; index++) {
             DecodedSegment decoded = readSegment(buffer, formatVersion);
-            totalLaneCount += decoded.laneIds().size();
-            requireCount(totalLaneCount, MAXIMUM_LANE_COUNT, "lane");
             Road road = roadsById.get(decoded.roadId());
             if (road == null) {
                 throw new IllegalArgumentException(
@@ -297,7 +239,7 @@ public final class RoadGraphPacketCodecs {
             ));
         }
 
-        int connectorCount = readCount(buffer, MAXIMUM_CONNECTOR_COUNT, "connector");
+        int connectorCount = readGraphEntryCount(buffer, "connector");
         List<LaneConnector> connectors = new ArrayList<>(connectorCount);
         for (int index = 0; index < connectorCount; index++) {
             LaneConnectorId connectorId = new LaneConnectorId(buffer.readUUID());
@@ -309,11 +251,7 @@ public final class RoadGraphPacketCodecs {
             ));
         }
         int junctionCount = formatVersion >= 2
-                ? readCount(
-                        buffer,
-                        MAXIMUM_NODE_COUNT,
-                        "junction definition"
-                )
+                ? readGraphEntryCount(buffer, "junction definition")
                 : 0;
         List<JunctionDefinition> junctionDefinitions =
                 new ArrayList<>(junctionCount);
@@ -329,7 +267,7 @@ public final class RoadGraphPacketCodecs {
                 segments,
                 connectors,
                 junctionDefinitions,
-                WIRE_LIMITS,
+                RoadGraphLimits.defaults(),
                 () -> {
                 }
         ).snapshot();
@@ -387,7 +325,7 @@ public final class RoadGraphPacketCodecs {
             throw new IllegalArgumentException("road graph delta revisions are invalid");
         }
 
-        int roadCount = readCount(buffer, MAXIMUM_ROAD_COUNT, "upserted road");
+        int roadCount = readGraphEntryCount(buffer, "upserted road");
         Map<RoadId, Road> roads = new LinkedHashMap<>(roadCount);
         for (int index = 0; index < roadCount; index++) {
             RoadId id = new RoadId(buffer.readUUID());
@@ -395,12 +333,11 @@ public final class RoadGraphPacketCodecs {
         }
         List<RoadId> removedRoadIds = readIds(
                 buffer,
-                MAXIMUM_ROAD_COUNT,
                 "removed road",
                 () -> new RoadId(buffer.readUUID())
         );
 
-        int nodeCount = readCount(buffer, MAXIMUM_NODE_COUNT, "upserted node");
+        int nodeCount = readGraphEntryCount(buffer, "upserted node");
         Map<RoadNodeId, RoadNode> nodes = new LinkedHashMap<>(nodeCount);
         for (int index = 0; index < nodeCount; index++) {
             RoadNodeId id = new RoadNodeId(buffer.readUUID());
@@ -408,19 +345,15 @@ public final class RoadGraphPacketCodecs {
         }
         List<RoadNodeId> removedNodeIds = readIds(
                 buffer,
-                MAXIMUM_NODE_COUNT,
                 "removed node",
                 () -> new RoadNodeId(buffer.readUUID())
         );
 
-        int segmentCount = readCount(buffer, MAXIMUM_SEGMENT_COUNT, "upserted segment");
+        int segmentCount = readGraphEntryCount(buffer, "upserted segment");
         Map<RoadSegmentId, RoadSegment> segments = new LinkedHashMap<>(segmentCount);
-        int laneCount = 0;
         for (int index = 0; index < segmentCount; index++) {
             TrafficHandedness handedness = readHandedness(buffer);
             DecodedSegment decoded = readSegment(buffer, formatVersion);
-            laneCount += decoded.laneIds().size();
-            requireCount(laneCount, MAXIMUM_LANE_COUNT, "upserted lane");
             RoadSegment segment = RoadSegment.path(
                     decoded.id(),
                     decoded.roadId(),
@@ -437,16 +370,11 @@ public final class RoadGraphPacketCodecs {
         }
         List<RoadSegmentId> removedSegmentIds = readIds(
                 buffer,
-                MAXIMUM_SEGMENT_COUNT,
                 "removed segment",
                 () -> new RoadSegmentId(buffer.readUUID())
         );
 
-        int connectorCount = readCount(
-                buffer,
-                MAXIMUM_CONNECTOR_COUNT,
-                "upserted connector"
-        );
+        int connectorCount = readGraphEntryCount(buffer, "upserted connector");
         Map<LaneConnectorId, LaneConnector> connectors = new LinkedHashMap<>(connectorCount);
         for (int index = 0; index < connectorCount; index++) {
             LaneConnectorId id = new LaneConnectorId(buffer.readUUID());
@@ -464,16 +392,11 @@ public final class RoadGraphPacketCodecs {
         }
         List<LaneConnectorId> removedConnectorIds = readIds(
                 buffer,
-                MAXIMUM_CONNECTOR_COUNT,
                 "removed connector",
                 () -> new LaneConnectorId(buffer.readUUID())
         );
         int junctionCount = formatVersion >= 2
-                ? readCount(
-                        buffer,
-                        MAXIMUM_NODE_COUNT,
-                        "upserted junction definition"
-                )
+                ? readGraphEntryCount(buffer, "upserted junction definition")
                 : 0;
         Map<RoadNodeId, JunctionDefinition> junctionDefinitions =
                 new LinkedHashMap<>(junctionCount);
@@ -489,7 +412,6 @@ public final class RoadGraphPacketCodecs {
         List<RoadNodeId> removedJunctionDefinitionNodeIds = formatVersion >= 2
                 ? readIds(
                         buffer,
-                        MAXIMUM_NODE_COUNT,
                         "removed junction definition",
                         () -> new RoadNodeId(buffer.readUUID())
                 )
@@ -905,6 +827,13 @@ public final class RoadGraphPacketCodecs {
         return count;
     }
 
+    private static int readGraphEntryCount(FriendlyByteBuf buffer, String name) {
+        int count = buffer.readVarInt();
+        // Every graph entry carries at least one UUID.
+        requireCount(count, buffer.readableBytes() / (2 * Long.BYTES), name);
+        return count;
+    }
+
     private static int readFormatVersion(FriendlyByteBuf buffer) {
         int start = buffer.readerIndex();
         int marker = buffer.readVarInt();
@@ -1207,15 +1136,15 @@ public final class RoadGraphPacketCodecs {
 
     private static <T> List<T> readIds(
             FriendlyByteBuf buffer,
-            int maximum,
             String name,
             java.util.function.Supplier<T> decoder
     ) {
-        int count = readCount(buffer, maximum, name);
+        int count = readGraphEntryCount(buffer, name);
         List<T> ids = new ArrayList<>(count);
+        Set<T> seen = new HashSet<>();
         for (int index = 0; index < count; index++) {
             T id = decoder.get();
-            if (ids.contains(id)) {
+            if (!seen.add(id)) {
                 throw new IllegalArgumentException("duplicate " + name + " ID " + id);
             }
             ids.add(id);

@@ -38,7 +38,7 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
     public static final int CURRENT_SCHEMA_VERSION = 2;
     public static final int MAXIMUM_POSITION_COUNT =
             PlacementOwnershipLimits.DEFAULT_MAXIMUM_POSITION_COUNT;
-    public static final int MAXIMUM_TOTAL_LAYER_COUNT =
+    public static final long MAXIMUM_TOTAL_LAYER_COUNT =
             PlacementOwnershipLimits.DEFAULT_MAXIMUM_TOTAL_LAYER_COUNT;
     public static final int MAXIMUM_STACK_DEPTH =
             PlacementOwnershipLimits.DEFAULT_MAXIMUM_STACK_DEPTH;
@@ -353,7 +353,7 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
     private static Map<PlacementOperationId, RoadMaterializationOwner> decodeMaterializationOwners(
             CompoundTag root,
             Map<BlockPos, PositionChangeStack> stacks,
-            int maximumMaterializations
+            long maximumMaterializations
     ) {
         Tag rawMaterializations = root.get(MATERIALIZATIONS_KEY);
         if (!(rawMaterializations instanceof ListTag materializations)) {
@@ -515,7 +515,7 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
     ) {
     }
 
-    record ReadLimits(int maximumPositions, int maximumTotalLayers, int maximumStackDepth) {
+    record ReadLimits(int maximumPositions, long maximumTotalLayers, int maximumStackDepth) {
         ReadLimits {
             if (maximumPositions < 0 || maximumTotalLayers < 0 || maximumStackDepth < 1) {
                 throw new IllegalArgumentException("invalid placement SavedData read limits");

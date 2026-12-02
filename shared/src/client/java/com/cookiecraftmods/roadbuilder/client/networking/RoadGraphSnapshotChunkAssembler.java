@@ -4,7 +4,6 @@ import com.cookiecraftmods.roadbuilder.network.RoadGraphSnapshot;
 import com.cookiecraftmods.roadbuilder.networking.RoadGraphSnapshotChunkS2CPacket;
 import com.cookiecraftmods.roadbuilder.networking.RoadGraphSnapshotS2CPacket;
 
-import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -90,6 +89,7 @@ public final class RoadGraphSnapshotChunkAssembler {
         private final RoadGraphSnapshotChunkS2CPacket first;
         private final byte[][] chunks;
         private int received;
+        private long receivedBytes;
 
         private Transfer(RoadGraphSnapshotChunkS2CPacket first) {
             this.first = first;
@@ -105,13 +105,12 @@ public final class RoadGraphSnapshotChunkAssembler {
         }
 
         private void add(RoadGraphSnapshotChunkS2CPacket chunk) {
+            byte[] payload = chunk.payload();
             if (chunks[chunk.chunkIndex()] == null) {
-                chunks[chunk.chunkIndex()] = chunk.payload();
+                chunks[chunk.chunkIndex()] = payload;
                 received++;
-            } else if (!Arrays.equals(
-                    chunks[chunk.chunkIndex()],
-                    chunk.payload()
-            )) {
+                receivedBytes += payload.length;
+            } else if (!Arrays.equals(chunks[chunk.chunkIndex()], payload)) {
                 throw new IllegalArgumentException(
                         "conflicting duplicate snapshot chunk"
                 );
@@ -123,16 +122,16 @@ public final class RoadGraphSnapshotChunkAssembler {
         }
 
         private byte[] join() {
-            ByteArrayOutputStream output =
-                    new ByteArrayOutputStream(first.totalBytes());
-            for (byte[] chunk : chunks) {
-                output.writeBytes(chunk);
-            }
-            byte[] result = output.toByteArray();
-            if (result.length != first.totalBytes()) {
+            if (receivedBytes != first.totalBytes()) {
                 throw new IllegalArgumentException(
                         "snapshot chunks do not match declared size"
                 );
+            }
+            byte[] result = new byte[first.totalBytes()];
+            int offset = 0;
+            for (byte[] chunk : chunks) {
+                System.arraycopy(chunk, 0, result, offset, chunk.length);
+                offset += chunk.length;
             }
             return result;
         }

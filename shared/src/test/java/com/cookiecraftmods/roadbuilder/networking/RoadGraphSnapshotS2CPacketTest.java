@@ -104,6 +104,19 @@ class RoadGraphSnapshotS2CPacketTest {
         assertEquals(snapshot, result.orElseThrow());
     }
 
+    @Test
+    void acceptsChunksForTransfersAboveTheFormerSnapshotSizeLimit() {
+        int chunkSize = RoadGraphSnapshotChunkS2CPacket.MAXIMUM_CHUNK_BYTES;
+        int fullChunks = 64 * 1024 * 1024 / chunkSize;
+        var chunk = RoadGraphSnapshotChunkS2CPacket.current(
+                UUID.randomUUID(), Level.OVERWORLD.location(), 0,
+                fullChunks, fullChunks + 1, fullChunks * chunkSize + 1,
+                0, new byte[1]
+        );
+        var assembler = new com.cookiecraftmods.roadbuilder.client.networking.RoadGraphSnapshotChunkAssembler();
+        assertTrue(assembler.accept(chunk).isEmpty());
+    }
+
     @BeforeAll
     static void bootstrapMinecraftRegistries() {
         MinecraftBootstrap.bootstrap();
@@ -149,7 +162,7 @@ class RoadGraphSnapshotS2CPacketTest {
         excessiveRoads.writeVarInt(RoadGraphSnapshotS2CPacket.CURRENT_PROTOCOL_VERSION);
         excessiveRoads.writeUtf(Level.OVERWORLD.location().toString());
         excessiveRoads.writeVarLong(0);
-        excessiveRoads.writeVarInt(RoadGraphPacketCodecs.MAXIMUM_ROAD_COUNT + 1);
+        excessiveRoads.writeVarInt(Integer.MAX_VALUE);
 
         FriendlyByteBuf trailing = PacketByteBufs.create();
         RoadGraphSnapshotS2CPacket.current(

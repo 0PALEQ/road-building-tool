@@ -2453,19 +2453,21 @@ public final class RoadGraph {
     }
 
     private void validateCompleteTopology() {
+        Set<RoadId> roadsWithSegments = new HashSet<>();
+        Map<RoadNodeId, List<RoadSegment>> incidentByNode = new HashMap<>();
+        for (RoadSegment segment : segments.values()) {
+            roadsWithSegments.add(segment.roadId());
+            incidentByNode.computeIfAbsent(segment.startNodeId(), id -> new ArrayList<>()).add(segment);
+            incidentByNode.computeIfAbsent(segment.endNodeId(), id -> new ArrayList<>()).add(segment);
+        }
         for (Road road : roads.values()) {
-            boolean hasSegment = segments.values().stream()
-                    .anyMatch(segment -> segment.roadId().equals(road.id()));
-            if (!hasSegment) {
+            if (!roadsWithSegments.contains(road.id())) {
                 throw new IllegalArgumentException("road has no segments: " + road.id());
             }
         }
         for (RoadNode node : nodes.values()) {
-            List<RoadSegment> incident = segments.values().stream()
-                    .filter(segment -> segment.startNodeId().equals(node.id())
-                            || segment.endNodeId().equals(node.id()))
-                    .toList();
-            if (incident.isEmpty()) {
+            List<RoadSegment> incident = incidentByNode.get(node.id());
+            if (incident == null) {
                 throw new IllegalArgumentException("node has no incident segments: " + node.id());
             }
             if (!RoadNodePortResolver.isValidTopology(node, incident)) {
