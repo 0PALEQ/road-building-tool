@@ -24,16 +24,13 @@ public final class CursorRaycaster {
     }
 
     public static CursorTargetResult cast(Minecraft client) {
-        Objects.requireNonNull(client, "client");
-        if (client.level == null || client.player == null) {
-            return CursorTargetResult.failure(CursorTargetProblem.NO_WORLD);
-        }
+        return cast(client, ray(client).orElse(null));
+    }
 
-        Optional<CursorRay> ray = ray(client);
-        if (ray.isEmpty()) {
+    static CursorTargetResult cast(Minecraft client, CursorRay cursorRay) {
+        if (cursorRay == null || client.level == null || client.player == null) {
             return CursorTargetResult.failure(CursorTargetProblem.NO_WORLD);
         }
-        CursorRay cursorRay = ray.orElseThrow();
         Vec3 origin = new Vec3(
                 cursorRay.origin().x(),
                 cursorRay.origin().y(),
@@ -65,6 +62,10 @@ public final class CursorRaycaster {
     }
 
     public static Optional<CursorRay> ray(Minecraft client) {
+        return ray(client, client.mouseHandler.xpos(), client.mouseHandler.ypos());
+    }
+
+    static Optional<CursorRay> ray(Minecraft client, double x, double y) {
         Objects.requireNonNull(client, "client");
         if (client.level == null || client.player == null) {
             return Optional.empty();
@@ -77,10 +78,8 @@ public final class CursorRaycaster {
             return Optional.empty();
         }
 
-        double normalizedX = client.mouseHandler.xpos()
-                / window.getScreenWidth() * 2.0 - 1.0;
-        double normalizedY = 1.0 - client.mouseHandler.ypos()
-                / window.getScreenHeight() * 2.0;
+        double normalizedX = x / window.getScreenWidth() * 2.0 - 1.0;
+        double normalizedY = 1.0 - y / window.getScreenHeight() * 2.0;
         double aspectRatio = window.getWidth() / (double) window.getHeight();
         double verticalFov = ((GameRendererAccessor) client.gameRenderer)
                 .roadbuilder$getFov(camera, RoadClientRender.partialTick(client), true);

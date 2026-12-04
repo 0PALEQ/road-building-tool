@@ -99,12 +99,16 @@ public final class SegmentReplacementEndpoint {
         if (graph.revision() != packet.expectedGraphRevision()) {
             return rejected(packet, PlacementResultCode.GRAPH_REVISION_MISMATCH);
         }
-        RoadPreset preset = presets.find(packet.presetId()).orElse(null);
-        if (preset == null) {
-            return rejected(packet, PlacementResultCode.UNKNOWN_PRESET);
-        }
-        if (preset.revision() != packet.expectedPresetRevision()) {
-            return rejected(packet, PlacementResultCode.PRESET_REVISION_MISMATCH);
+        boolean offset = packet.lateralOffset() != 0;
+        RoadPreset preset = null;
+        if (!offset) {
+            preset = presets.find(packet.presetId()).orElse(null);
+            if (preset == null) {
+                return rejected(packet, PlacementResultCode.UNKNOWN_PRESET);
+            }
+            if (preset.revision() != packet.expectedPresetRevision()) {
+                return rejected(packet, PlacementResultCode.PRESET_REVISION_MISMATCH);
+            }
         }
         RoadSegment selected = graph.segment(new RoadSegmentId(packet.segmentId()))
                 .orElse(null);
@@ -133,8 +137,9 @@ public final class SegmentReplacementEndpoint {
         PreparedSegmentReplacement replacement;
         RoadGraph preparedGraph;
         try {
-            replacement = graph.prepareSegmentReplacement(selected.id(), packet.presetId(), preset, packet.structure(),
-                    planningWorld, planningWorld::isMaterializedRoadPosition, minimumRoadTypeLength);
+            replacement = offset ? graph.prepareSegmentOffset(selected.id(), packet.lateralOffset())
+                    : graph.prepareSegmentReplacement(selected.id(), packet.presetId(), preset, packet.structure(),
+                            planningWorld, planningWorld::isMaterializedRoadPosition, minimumRoadTypeLength);
             preparedGraph = graph.previewSegmentReplacement(replacement);
         } catch (IllegalArgumentException | IllegalStateException invalid) {
             return rejected(packet, PlacementResultCode.MUTATION_FAILED);
@@ -167,6 +172,14 @@ public final class SegmentReplacementEndpoint {
         BlockPlanResult decorated = plannedRoads.withDecorations(junctions.values(), limits);
         if (!(decorated instanceof BlockPlanResult.Success road)) {
             return rejected(packet, PlacementResultCode.CONSTRUCTION_LIMIT_EXCEEDED);
+        }
+        if (offset) {
+            Set<BlockPos> priorFootprint = new HashSet<>(oldSegment.positions());
+            junctions.values().forEach(junction -> priorFootprint.addAll(junction.positions()));
+            if (road.plan().positions().stream().anyMatch(position ->
+                    !priorFootprint.contains(position) && planningWorld.isMaterializedRoadPosition(position))) {
+                return rejected(packet, PlacementResultCode.WORLD_CONFLICT);
+            }
         }
         List<BlockPlacementPlan> newPlans = new ArrayList<>();
         newPlans.add(road.plan());

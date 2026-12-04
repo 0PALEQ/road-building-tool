@@ -359,6 +359,55 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void offsetRebuildsTheOwnedRoadAndRestoresItsFormerSurface(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var center = helper.absolutePos(new BlockPos(8400, 0, 8400)).atY(67);
+        for (BlockPos position : BlockPos.betweenClosed(center.offset(-18, -1, -22), center.offset(18, 0, 8))) {
+            level.setBlock(position, Blocks.STONE.defaultBlockState(), UPDATE_FLAGS);
+        }
+        var geometry = new StraightGeometry(
+                new RoadPoint(center.getX() - 12.5, center.getY(), center.getZ() + 0.5),
+                new RoadPoint(center.getX() + 12.5, center.getY(), center.getZ() + 0.5));
+        var presetId = MinecraftIds.id("roadbuilder", "offset_test");
+        var preset = RoadPresetTemplates.blank();
+        var graph = new RoadGraph(level.dimension());
+        var ledger = new PlacementOwnershipLedger(level.dimension());
+        var addition = graph.prepareStraightRoad(geometry, presetId, preset, TrafficHandedness.RHT);
+        graph.applyAddition(addition);
+        var original = addition.segment();
+        var world = new ServerLevelPlacementBlockWorld(level);
+        var limits = ConstructionLimits.defaults();
+        var plan = requireType(helper, new RoadMaterializationPlanner().plan(
+                level.dimension(), List.of(original), world, ledger, limits),
+                BlockPlanResult.Success.class, "original road must plan").plan();
+        var committer = new BlockPlanCommitter();
+        var owner = RoadMaterializationOwner.segment(original.id());
+        requireType(helper, committer.commitOwned(owner, plan, world, ledger),
+                PlacementCommitResult.Success.class, "original road must commit");
+        var roadSurface = world.blockState(center);
+        helper.assertTrue(!roadSurface.is(Blocks.STONE), "fixture must have a visible road surface");
+
+        var player = testPlayer(level, true);
+        player.setPos(center.getX(), center.getY() + 1, center.getZ());
+        var endpoint = new SegmentReplacementEndpoint(
+                id -> java.util.Optional.empty(), ConstructionAuthorizer.creativeOnly(), limits, committer);
+        var response = endpoint.handle(SegmentReplaceIntentC2SPacket.current(
+                UUID.randomUUID(), level.dimension().location(), original.id().value(),
+                graph.revision(), presetId, preset.revision()).withLateralOffset(14), player, ledger, graph);
+
+        helper.assertTrue(response.resultCode() == PlacementResultCode.ACCEPTED,
+                "road offset must succeed: " + response.resultCode());
+        helper.assertTrue(world.blockState(center).is(Blocks.STONE), "former road surface must be restored");
+        helper.assertTrue(world.blockState(center.offset(0, 0, -14)).equals(roadSurface),
+                "new alignment must use the original road surface");
+        helper.assertTrue(graph.segment(original.id()).orElseThrow().presetSnapshot().equals(original.presetSnapshot()),
+                "offset must preserve the original preset snapshot without a catalog entry");
+        helper.assertTrue(RoadGraphMaterializationConsistency.validate(graph, ledger).isEmpty(),
+                "offset must keep graph and materialization ownership consistent");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, timeoutTicks = 400)
     public void automaticConstructionSplitsSustainedTerrainChangesInPlacementAndReplace(GameTestHelper helper) {
         var level = helper.getLevel();
         var origin = helper.absolutePos(new BlockPos(7800, 0, 7800)).atY(70);

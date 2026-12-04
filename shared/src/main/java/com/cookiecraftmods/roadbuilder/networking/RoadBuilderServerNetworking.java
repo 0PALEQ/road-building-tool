@@ -157,6 +157,11 @@ public final class RoadBuilderServerNetworking {
             );
         }
 
+        if (!RoadServerTransport.registerGlobalReceiver(SegmentReplaceIntentC2SPacket.OFFSET_TYPE,
+                RoadBuilderServerNetworking::receiveSegmentReplaceIntent)) {
+            throw new IllegalStateException("segment offset intent receiver is already registered");
+        }
+
         boolean segmentReplaceRegistered = RoadServerTransport.registerGlobalReceiver(
                 SegmentReplaceIntentC2SPacket.TYPE,
                 (packet, player) ->

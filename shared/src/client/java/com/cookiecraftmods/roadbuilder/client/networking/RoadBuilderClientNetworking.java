@@ -502,10 +502,21 @@ public final class RoadBuilderClientNetworking {
         return RoadClientTransport.canSend(SegmentReplaceIntentC2SPacket.TYPE);
     }
 
+    public static boolean canSendSegmentOffsetIntent() {
+        return RoadClientTransport.canSend(SegmentReplaceIntentC2SPacket.OFFSET_TYPE);
+    }
+
     public static boolean sendSegmentReplaceIntent(
             SegmentReplaceIntentC2SPacket packet
     ) {
         Objects.requireNonNull(packet, "packet");
+        if (packet.lateralOffset() != 0) {
+            if (!canSendSegmentOffsetIntent()) {
+                return false;
+            }
+            RoadClientTransport.send(packet);
+            return true;
+        }
         if (!canSendSegmentReplaceIntent()) {
             return false;
         }

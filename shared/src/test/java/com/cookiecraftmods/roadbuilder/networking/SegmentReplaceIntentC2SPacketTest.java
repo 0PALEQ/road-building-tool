@@ -36,6 +36,12 @@ class SegmentReplaceIntentC2SPacketTest {
             assertEquals(SegmentReplaceIntentC2SPacket.MAX_PAYLOAD_BYTES, buffer.readableBytes());
             assertEquals(sunken, new SegmentReplaceIntentC2SPacket(buffer));
             assertEquals(0, buffer.readableBytes());
+
+            var offset = sunken.withLateralOffset(-256);
+            assertEquals(SegmentReplaceIntentC2SPacket.OFFSET_TYPE, offset.packetType());
+            offset.write(buffer);
+            assertEquals(offset, SegmentReplaceIntentC2SPacket.OFFSET_TYPE.read(buffer));
+            assertEquals(0, buffer.readableBytes());
         } finally {
             buffer.release();
         }

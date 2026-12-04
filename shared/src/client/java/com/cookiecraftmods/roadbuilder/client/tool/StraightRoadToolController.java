@@ -17,6 +17,7 @@ import com.cookiecraftmods.roadbuilder.geometry.RoadVector;
 import com.cookiecraftmods.roadbuilder.geometry.FreehandGeometry;
 import com.cookiecraftmods.roadbuilder.geometry.FreeformGeometry;
 import com.cookiecraftmods.roadbuilder.placement.RoadCurveValidation;
+import com.cookiecraftmods.roadbuilder.placement.ConstructionLimits;
 import com.cookiecraftmods.roadbuilder.geometry.CubicBezierGeometry;
 import com.cookiecraftmods.roadbuilder.geometry.MultiCurveGeometry;
 import com.cookiecraftmods.roadbuilder.geometry.ParallelRoadGeometry;
@@ -59,6 +60,7 @@ import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.List;
@@ -118,16 +120,15 @@ public final class StraightRoadToolController {
     private boolean pendingCrosswalkToggle;
     private boolean pendingDirectionInversion;
     private RoadSnappingMode snappingMode = RoadSnappingMode.ALL;
-    private RoadGraphSnapshot lanePortGraph;
-    private Map<RoadSegmentId, List<AuxiliaryLanePorts.Port>> lanePorts = Map.of();
+    private final Map<RoadSegmentId, List<AuxiliaryLanePorts.Port>> lanePorts = new HashMap<>();
     private List<AuxiliaryLanePorts.Port> visibleLanePorts = List.of();
     private AuxiliaryLanePorts.Port hoveredLanePort;
     private AuxiliaryLanePorts.Port startLanePort;
-    private RoadGraphSnapshot markerGraph;
     private RoadGraphSnapshot indexedGraph;
     private RoadSnapIndex snapIndex = new RoadSnapIndex(null);
-    private List<RoadNode> visibleNodes = List.of();
-    private List<RoadNodeMarker> visibleNodeMarkers = List.of();
+    private RoadSegmentHoverSelector segmentSelector = new RoadSegmentHoverSelector(snapIndex);
+    private final Map<RoadNodeId, RoadNodeMarker> nodeMarkers = new HashMap<>();
+    private PointerSnap pointerSnap;
     private List<RoadSnapGuide> snapGuides = List.of();
 
     private RemovalUiPhase removalPhase = RemovalUiPhase.UNAVAILABLE;
@@ -138,6 +139,8 @@ public final class StraightRoadToolController {
     private RemovalResultSummary removalPreview;
     private final ConstructionJobUiState removalJob = new ConstructionJobUiState();
     private final ConstructionJobUiState placementJob = new ConstructionJobUiState();
+    private RoadSegmentDrag segmentDrag;
+    private RoadSegmentBatch segmentBatch;
 
     private Component transientStatus;
     private int transientStatusTicks;
@@ -162,6 +165,7 @@ public final class StraightRoadToolController {
         sendRequestedJobCancellation(client);
         processPlacementResult(client);
         processRemovalResult(client);
+        processBatchResult(client);
         processPlacementJobProgress(client);
         processRemovalJobProgress(client);
         if (transientStatusTicks > 0 && --transientStatusTicks == 0) {
@@ -171,47 +175,10 @@ public final class StraightRoadToolController {
         if (!modeActive) {
             return;
         }
+        tickSegmentBatch(client);
         client.options.keyAttack.setDown(false);
         client.options.keyUse.setDown(false);
         updatePointer(client);
-        RoadGraphSnapshot visibleGraph = currentGraph(client).orElse(null);
-        if (visibleGraph != markerGraph) {
-            markerGraph = visibleGraph;
-            visibleNodes = visibleGraph == null
-                    ? List.of()
-                    : List.copyOf(visibleGraph.nodes().values());
-            if (visibleGraph == null) {
-                visibleNodeMarkers = List.of();
-            } else {
-                Map<RoadNodeId, List<RoadSegment>> incidentByNode =
-                        new HashMap<>();
-                visibleGraph.segments().values().forEach(segment -> {
-                    incidentByNode.computeIfAbsent(
-                            segment.startNodeId(),
-                            ignored -> new ArrayList<>()
-                    ).add(segment);
-                    incidentByNode.computeIfAbsent(
-                            segment.endNodeId(),
-                            ignored -> new ArrayList<>()
-                    ).add(segment);
-                });
-                visibleNodeMarkers = visibleNodes.stream().map(node -> {
-                        List<RoadSegment> incident = incidentByNode.getOrDefault(
-                                node.id(),
-                                List.of()
-                        );
-                        boolean junction = RoadSnapResolver.hasJunctionFootprint(
-                                node,
-                                incident
-                        );
-                         return new RoadNodeMarker(
-                                 node,
-                                 junction ? 0.44 : 0.32,
-                                 junction
-                         );
-                }).toList();
-            }
-        }
         validateRemovalTarget(client);
         refreshRemovalAvailability(client);
     }
@@ -228,6 +195,7 @@ public final class StraightRoadToolController {
     public void onModeExited(RoadBuilderModeExitReason reason) {
         Objects.requireNonNull(reason, "reason");
         clearSelection();
+        clearSegmentBatch();
         cursorResult = CursorTargetResult.failure(CursorTargetProblem.NO_WORLD);
         if (reason == RoadBuilderModeExitReason.DISCONNECTED) {
             clearConnectionState();
@@ -338,22 +306,62 @@ public final class StraightRoadToolController {
 
     public void updatePointer(Minecraft client) {
         Objects.requireNonNull(client, "client");
+        if (client.screen != null || client.getOverlay() != null) {
+            segmentDrag = null;
+        }
         if (client.screen instanceof RoadBuilderSettingsScreen) {
             return;
         }
-        AuxiliaryLanePorts.Port previousPort = hoveredLanePort;
-        CursorTargetResult nextResult = applySnapping(client, CursorRaycaster.cast(client));
-        if (snapSettingsChanged || roundaboutDragging || !nextResult.equals(cursorResult)
-                || !Objects.equals(previousPort, hoveredLanePort)) {
-            snapSettingsChanged = false;
-            cursorResult = nextResult;
-            if (isRoadPlacementTool()) {
-                captureFreehandPoint();
-                rebuildPreview(client);
+        RoadGraphSnapshot graph = currentGraph(client).orElse(null);
+        updateGraphIndex(graph);
+        CursorRay ray = CursorRaycaster.ray(client).orElse(null);
+        CursorTargetResult rawResult = CursorRaycaster.cast(client, ray);
+        if (isRoadPlacementTool()) {
+            var preset = RoadBuilderClientNetworking.selectedPreset().orElse(null);
+            boolean override = temporarySnapOverride(client);
+            PointerSnap input = new PointerSnap(rawResult, activeTool, startTarget, elevationOffset,
+                    snappingMode, snapSettings, parallelEnabled, freehandDrawing, override, preset,
+                    pathPoints.isEmpty() ? null : pathPoints.get(0),
+                    pathPoints.isEmpty() ? null : pathPoints.get(pathPoints.size() - 1), pathPoints.size());
+            double previousRadius = roundaboutRadius;
+            updateRoundaboutRadius(client);
+            if (!input.equals(pointerSnap) || roundaboutRadius != previousRadius) {
+                AuxiliaryLanePorts.Port previousPort = hoveredLanePort;
+                CursorTargetResult nextResult = applySnapping(rawResult, startTarget, override, preset);
+                boolean changed = pointerSnap == null || !Objects.equals(pointerSnap.preset(), preset)
+                        || snapSettingsChanged || roundaboutRadius != previousRadius
+                        || !nextResult.equals(cursorResult) || !Objects.equals(previousPort, hoveredLanePort);
+                pointerSnap = input;
+                snapSettingsChanged = false;
+                cursorResult = nextResult;
+                if (changed) {
+                    captureFreehandPoint();
+                    rebuildPreview(client);
+                }
             }
+        } else {
+            cursorResult = rawResult;
         }
-        updateHoveredSegment(client);
-        updateHoveredLaneConnectionPoint(client);
+        updateHoveredSegment(graph, ray);
+        updateHoveredLaneConnectionPoint(graph, ray);
+    }
+
+    private record PointerSnap(
+            CursorTargetResult rawResult, RoadBuilderTool tool, CursorTarget start, int elevation,
+            RoadSnappingMode mode, RoadSnapSettings settings, boolean parallel, boolean freehand,
+            boolean override, RoadPresetCatalogEntry preset, CursorTarget first, CursorTarget last, int count
+    ) {
+    }
+
+    private void updateGraphIndex(RoadGraphSnapshot graph) {
+        if (graph != indexedGraph) {
+            indexedGraph = graph;
+            snapIndex = new RoadSnapIndex(graph);
+            segmentSelector = new RoadSegmentHoverSelector(snapIndex);
+            lanePorts.clear();
+            nodeMarkers.clear();
+            pointerSnap = null;
+        }
     }
 
     public boolean handleMouseButton(
@@ -363,10 +371,16 @@ public final class StraightRoadToolController {
             int action
     ) {
         Objects.requireNonNull(client, "client");
-        if (windowHandle != client.getWindow().getWindow()
-                || client.screen != null
-                || client.getOverlay() != null) {
+        if (windowHandle != client.getWindow().getWindow()) {
             return false;
+        }
+        if (client.screen != null || client.getOverlay() != null) {
+            segmentDrag = null;
+            return false;
+        }
+        if (action == GLFW.GLFW_RELEASE && button == GLFW.GLFW_MOUSE_BUTTON_LEFT && segmentDrag != null) {
+            finishSegmentDrag(client);
+            return true;
         }
         if (action == GLFW.GLFW_RELEASE
                 && button == GLFW.GLFW_MOUSE_BUTTON_LEFT && roundaboutDragging) {
@@ -389,6 +403,10 @@ public final class StraightRoadToolController {
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             handleLeftClick(client);
         } else if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
+            if (segmentDrag != null || segmentBatch != null) {
+                cancelInteractiveStep();
+                return true;
+            }
             if (overParallelToggle(client)) {
                 if (pendingPlacementRequestId == null) {
                     parallelOffset = -parallelOffset;
@@ -521,16 +539,20 @@ public final class StraightRoadToolController {
         return Optional.ofNullable(startTarget).map(CursorTarget::blockPosition);
     }
 
-    public List<RoadNode> visibleNodes() {
-        return visibleNodes;
-    }
-
     public List<AuxiliaryLanePorts.Port> visibleLanePorts() {
         return isRoadPlacementTool() ? visibleLanePorts : List.of();
     }
 
-    public List<RoadNodeMarker> visibleNodeMarkers() {
-        return visibleNodeMarkers;
+    public List<RoadNodeMarker> visibleNodeMarkers(Vec3 camera) {
+        RoadPoint position = new RoadPoint(camera.x, camera.y, camera.z);
+        double range = ConstructionLimits.DEFAULT_MAXIMUM_DISTANCE;
+        return snapIndex.nodesNear(position, range).stream()
+                .filter(node -> node.position().distanceTo(position) <= range)
+                .map(node -> nodeMarkers.computeIfAbsent(node.id(), ignored -> {
+                    boolean junction = RoadSnapResolver.hasJunctionFootprint(node,
+                            snapIndex.segmentsNear(node.position(), null, 1.0));
+                    return new RoadNodeMarker(node, junction ? 0.44 : 0.32, junction);
+                })).toList();
     }
 
     public record AttachmentAngle(RoadPoint point, RoadVector roadDirection, RoadVector previewDirection) { }
@@ -616,18 +638,32 @@ public final class StraightRoadToolController {
     }
 
     public List<BlockPos> removalConflictSamples() {
+        if (segmentBatch != null && segmentBatch.stage == RoadSegmentBatch.Stage.CONFIRM) {
+            return segmentBatch.conflictSamples();
+        }
         return removalPreview == null ? List.of() : removalPreview.conflictSamples();
     }
 
-    public Optional<ReferenceGeometry> removalHighlightGeometry() {
+    public List<ReferenceGeometry> segmentHighlightGeometries() {
+        if (segmentDrag != null) {
+            return segmentDrag.selection().stream().map(RoadSegment::referenceGeometry).toList();
+        }
+        if (segmentBatch != null) {
+            return segmentBatch.selection.stream().map(RoadSegment::referenceGeometry).toList();
+        }
         RoadSegment highlighted = removalTarget != null
                 ? removalTarget
                 : hoveredRemovalSegment;
-        return Optional.ofNullable(highlighted).map(RoadSegment::referenceGeometry);
+        return highlighted == null ? List.of() : List.of(highlighted.referenceGeometry());
+    }
+
+    public Optional<ReferenceGeometry> segmentOffsetPreview() {
+        return segmentDrag == null ? Optional.empty() : Optional.ofNullable(segmentDrag.preview);
     }
 
     public boolean placementPending() {
-        return pendingPlacementRequestId != null;
+        return pendingPlacementRequestId != null
+                || segmentBatch != null && segmentBatch.stage == RoadSegmentBatch.Stage.REPLACE;
     }
 
     public RemovalUiPhase removalPhase() {
@@ -662,7 +698,8 @@ public final class StraightRoadToolController {
 
     public boolean removeButtonEnabled(Minecraft client) {
         Objects.requireNonNull(client, "client");
-        return pendingPlacementRequestId == null
+        return !placementPending()
+                && !removalJob.isActive()
                 && removalPhase != RemovalUiPhase.PREVIEW_PENDING
                 && removalPhase != RemovalUiPhase.EXECUTE_PENDING
                 && RoadBuilderClientNetworking.canSendSegmentRemovalIntent()
@@ -670,7 +707,7 @@ public final class StraightRoadToolController {
     }
 
     public boolean cancelButtonEnabled() {
-        return startTarget != null
+        return segmentDrag != null || segmentBatch != null || startTarget != null
                 || removalPhase == RemovalUiPhase.CONFIRM
                 || activeTool == RoadBuilderTool.BULLDOZER
                 || activeTool == RoadBuilderTool.CROSSWALK
@@ -678,6 +715,17 @@ public final class StraightRoadToolController {
     }
 
     public boolean cancelInteractiveStep() {
+        if (segmentDrag != null) {
+            segmentDrag = null;
+            return true;
+        }
+        if (segmentBatch != null) {
+            if (segmentBatch.removalJob != null && removalJob.isActive()) {
+                removalJob.requestCancellation();
+            }
+            clearSegmentBatch();
+            return true;
+        }
         if (pendingPlacementRequestId != null && placementContinuation.isPending()) {
             placementContinuation.clear();
             clearSelection();
@@ -723,6 +771,22 @@ public final class StraightRoadToolController {
 
     public Component status(Minecraft client) {
         Objects.requireNonNull(client, "client");
+        if (segmentDrag != null) {
+            if (segmentDrag.offsetsRoad()) {
+                return segmentDrag.offset != 0 && segmentDrag.preview == null
+                        ? Component.translatable("status.roadbuilder.offset_invalid")
+                        : Component.translatable("status.roadbuilder.offset_dragging", segmentDrag.offset);
+            }
+            return Component.translatable("status.roadbuilder.sweep_count", segmentDrag.selection().size());
+        }
+        if (segmentBatch != null && segmentBatch.stage == RoadSegmentBatch.Stage.CONFIRM) {
+            return Component.translatable("status.roadbuilder.confirm_batch_removal",
+                    segmentBatch.selection.size(), segmentBatch.conflicts);
+        }
+        if (segmentBatch != null && segmentBatch.stage == RoadSegmentBatch.Stage.REPLACE) {
+            return Component.translatable("status.roadbuilder.replacing_batch",
+                    segmentBatch.index + 1, segmentBatch.selection.size());
+        }
         if (transientStatus != null) {
             return transientStatus;
         }
@@ -772,7 +836,8 @@ public final class StraightRoadToolController {
             }
             return hoveredRemovalSegment == null
                     ? Component.translatable("status.roadbuilder.replace_hover")
-                    : Component.translatable("status.roadbuilder.replace_click");
+                    : Component.translatable(RoadBuilderClientNetworking.canSendSegmentOffsetIntent()
+                            ? "status.roadbuilder.replace_drag" : "status.roadbuilder.replace_click");
         }
         if (activeTool == RoadBuilderTool.CROSSWALK) {
             if (!RoadBuilderClientNetworking.canSendCrosswalkToggleIntent()) {
@@ -1056,9 +1121,8 @@ public final class StraightRoadToolController {
             return;
         }
         if (activeTool == RoadBuilderTool.BULLDOZER) {
-            if (removalPhase == RemovalUiPhase.AVAILABLE
-                    && hoveredRemovalSegment != null) {
-                requestRemoval(client, RemovalRequestAction.PREVIEW);
+            if (removalPhase == RemovalUiPhase.AVAILABLE) {
+                startSegmentDrag(client);
             } else if (removalPhase == RemovalUiPhase.CONFIRM
                     && removalTargetUnderCursor(client)) {
                 requestRemoval(client, RemovalRequestAction.EXECUTE);
@@ -1066,7 +1130,7 @@ public final class StraightRoadToolController {
             return;
         }
         if (activeTool == RoadBuilderTool.REPLACE) {
-            requestReplacement(client);
+            startSegmentDrag(client);
             return;
         }
         if (activeTool == RoadBuilderTool.CROSSWALK) {
@@ -1467,6 +1531,13 @@ public final class StraightRoadToolController {
         if (!removeButtonEnabled(client) || client.level == null) {
             return;
         }
+        if (segmentBatch != null && segmentBatch.stage == RoadSegmentBatch.Stage.CONFIRM) {
+            segmentBatch.stage = RoadSegmentBatch.Stage.REMOVE;
+            segmentBatch.index = 0;
+            segmentBatch.waitTicks = 0;
+            removalPhase = RemovalUiPhase.EXECUTE_PENDING;
+            return;
+        }
         RoadSegment segment = action == RemovalRequestAction.EXECUTE
                 ? removalTarget
                 : hoveredRemovalSegment;
@@ -1858,6 +1929,14 @@ public final class StraightRoadToolController {
                         Component.translatable(messageKey + terminalMessage)
                 );
                 RoadBuilderClientNetworking.forgetJobProgress(job.id());
+                if (segmentBatch != null && job.id().equals(segmentBatch.removalJob)) {
+                    if (progress.phase() == ConstructionJobPhase.COMPLETING) {
+                        segmentBatch.removalJob = null;
+                        advanceSegmentBatch(client);
+                    } else {
+                        clearSegmentBatch();
+                    }
+                }
                 job.clear();
                 if (progress.phase() == ConstructionJobPhase.COMPLETING) {
                     requestCurrentGraphResync(client);
@@ -1970,6 +2049,8 @@ public final class StraightRoadToolController {
     }
 
     private void clearConnectionState() {
+        clearSegmentBatch();
+        segmentDrag = null;
         pendingPlacementRequestId = null;
         pendingPlacementDimension = null;
         pendingCrosswalkToggle = false;
@@ -1983,9 +2064,12 @@ public final class StraightRoadToolController {
         removalPhase = RemovalUiPhase.UNAVAILABLE;
         placementJob.clear();
         removalJob.clear();
+        updateGraphIndex(null);
     }
 
     private void clearSelection() {
+        pointerSnap = null;
+        segmentDrag = null;
         startTarget = null;
         roundaboutDragging = false;
         roundaboutRadius = 0;
@@ -2018,32 +2102,34 @@ public final class StraightRoadToolController {
 
     private CursorTargetResult applySnapping(
             Minecraft client,
-            CursorTargetResult rawResult
-    ) {
-        return applySnapping(client, rawResult, startTarget);
-    }
-
-    private CursorTargetResult applySnapping(
-            Minecraft client,
             CursorTargetResult rawResult,
             CursorTarget snapStart
     ) {
+        updateGraphIndex(currentGraph(client).orElse(null));
+        // A continuation probes a different start and shares the visible snap results.
+        pointerSnap = null;
+        return applySnapping(rawResult, snapStart, temporarySnapOverride(client),
+                RoadBuilderClientNetworking.selectedPreset().orElse(null));
+    }
+
+    private static boolean temporarySnapOverride(Minecraft client) {
+        long window = client.getWindow().getWindow();
+        return GLFW.glfwGetKey(window, GLFW.GLFW_KEY_LEFT_ALT) == GLFW.GLFW_PRESS
+                || GLFW.glfwGetKey(window, GLFW.GLFW_KEY_RIGHT_ALT) == GLFW.GLFW_PRESS;
+    }
+
+    private CursorTargetResult applySnapping(
+            CursorTargetResult rawResult, CursorTarget snapStart, boolean temporaryOverride,
+            RoadPresetCatalogEntry preset
+    ) {
         CursorTarget raw = rawResult.target().orElse(null);
-        if (raw == null || !isRoadPlacementTool()) {
+        if (raw == null) {
             snapGuides = List.of();
             hoveredLanePort = null;
             visibleLanePorts = List.of();
             return rawResult;
         }
 
-        RoadGraphSnapshot graph = currentGraph(client).orElse(null);
-        boolean temporaryOverride = GLFW.glfwGetKey(
-                client.getWindow().getWindow(),
-                GLFW.GLFW_KEY_LEFT_ALT
-        ) == GLFW.GLFW_PRESS || GLFW.glfwGetKey(
-                client.getWindow().getWindow(),
-                GLFW.GLFW_KEY_RIGHT_ALT
-        ) == GLFW.GLFW_PRESS;
         RoadPoint elevatedPoint = new RoadPoint(
                 raw.roadPoint().x(),
                 raw.roadPoint().y() + elevationOffset,
@@ -2057,26 +2143,16 @@ public final class StraightRoadToolController {
                 ),
                 elevatedPoint
         );
-        if (graph != indexedGraph) {
-            indexedGraph = graph;
-            snapIndex = new RoadSnapIndex(graph);
-        }
         hoveredLanePort = null;
         visibleLanePorts = List.of();
         boolean selectingEndpoint = LaneConnectionSnapping.selectingEndpoint(
                 activeTool, snapStart != null, pathPoints.size());
         if (selectingEndpoint && snappingMode.snapsNodes() && !parallelEnabled
                 && activeTool != RoadBuilderTool.ROUNDABOUT) {
-            if (graph != lanePortGraph) {
-                lanePortGraph = graph;
-                lanePorts = graph == null ? Map.of()
-                        : AuxiliaryLanePorts.ports(graph.segments().values()).stream()
-                                .collect(java.util.stream.Collectors.groupingBy(AuxiliaryLanePorts.Port::segmentId));
-            }
-            int width = RoadBuilderClientNetworking.selectedPreset().map(RoadPresetCatalogEntry::surfaceWidth)
-                    .orElse(Integer.MAX_VALUE);
+            int width = preset == null ? Integer.MAX_VALUE : preset.surfaceWidth();
             visibleLanePorts = snapIndex.segmentsNear(elevatedPoint, null, snapSettings.guidelineRange()).stream()
-                    .flatMap(segment -> lanePorts.getOrDefault(segment.id(), List.of()).stream())
+                    .flatMap(segment -> lanePorts.computeIfAbsent(segment.id(),
+                            ignored -> AuxiliaryLanePorts.ports(List.of(segment))).stream())
                     .filter(port -> port.roadWidth() > width)
                     .filter(port -> port.incoming() == (snapStart == null))
                     .filter(port -> port.position().distanceTo(elevatedPoint) <= snapSettings.guidelineRange())
@@ -2137,6 +2213,7 @@ public final class StraightRoadToolController {
         if (removalPhase != RemovalUiPhase.CONFIRM) {
             return;
         }
+        clearSegmentBatch();
         removalTarget = null;
         removalTargetRevision = -1L;
         removalPreview = null;
@@ -2424,23 +2501,20 @@ public final class StraightRoadToolController {
     }
 
     private void updateHoveredLaneConnectionPoint(Minecraft client) {
+        updateHoveredLaneConnectionPoint(currentGraph(client).orElse(null), CursorRaycaster.ray(client).orElse(null));
+    }
+
+    private void updateHoveredLaneConnectionPoint(RoadGraphSnapshot snapshot, CursorRay ray) {
         if (activeTool != RoadBuilderTool.LANE_CONNECTOR) {
             hoveredLaneConnectionPoint = null;
             connectorGraph = null;
             return;
         }
-        RoadGraphSnapshot snapshot = currentGraph(client).orElse(null);
-        CursorRay ray = CursorRaycaster.ray(client).orElse(null);
         if (snapshot == null || ray == null) {
             hoveredLaneConnectionPoint = null;
             return;
         }
-        if (connectorGraph == null
-                || connectorGraph.snapshot().revision()
-                        != snapshot.revision()
-                || !connectorGraph.snapshot().dimension().equals(
-                        snapshot.dimension()
-                )) {
+        if (connectorGraph == null || connectorGraph.snapshot() != snapshot) {
             connectorGraph = RoadLaneGraph.from(snapshot);
             if (selectedLaneConnectionPoint != null) {
                 selectedLaneConnectionPoint = connectorGraph
@@ -2535,10 +2609,16 @@ public final class StraightRoadToolController {
     }
 
     private void updateHoveredSegment(Minecraft client) {
+        RoadGraphSnapshot graph = currentGraph(client).orElse(null);
+        updateGraphIndex(graph);
+        updateHoveredSegment(graph, CursorRaycaster.ray(client).orElse(null));
+    }
+
+    private void updateHoveredSegment(RoadGraphSnapshot graph, CursorRay ray) {
         boolean selectsSegment = activeTool == RoadBuilderTool.BULLDOZER
                 || activeTool == RoadBuilderTool.REPLACE
                 || activeTool == RoadBuilderTool.CROSSWALK;
-        if (!selectsSegment
+        if (!selectsSegment || segmentDrag != null || segmentBatch != null
                 || removalPhase == RemovalUiPhase.PREVIEW_PENDING
                 || removalPhase == RemovalUiPhase.CONFIRM
                 || removalPhase == RemovalUiPhase.EXECUTE_PENDING) {
@@ -2547,46 +2627,230 @@ public final class StraightRoadToolController {
             }
             return;
         }
-        RoadGraphSnapshot graph = currentGraph(client).orElse(null);
-        CursorRay ray = CursorRaycaster.ray(client).orElse(null);
         hoveredRemovalSegment = graph == null || ray == null
                 ? null
-                : RoadSegmentHoverSelector.select(graph, ray).orElse(null);
+                : segmentSelector.select(ray).orElse(null);
     }
 
-    private void requestReplacement(Minecraft client) {
-        if (client.level == null
-                || hoveredRemovalSegment == null
-                || pendingPlacementRequestId != null
-                || placementJob.isActive()) {
+    public void handleSegmentDrag(Minecraft client, long window, double x, double y) {
+        if (segmentDrag == null || window != client.getWindow().getWindow()) {
+            return;
+        }
+        if (client.screen != null || client.getOverlay() != null) {
+            segmentDrag = null;
+            return;
+        }
+        segmentDrag.update(client, x, y);
+    }
+
+    private void startSegmentDrag(Minecraft client) {
+        if (placementPending() || segmentBatch != null || pendingRemovalRequestId != null
+                || placementJob.isActive() || removalJob.isActive()) {
             return;
         }
         RoadGraphSnapshot graph = currentGraph(client).orElse(null);
-        RoadPresetCatalogEntry preset = RoadBuilderClientNetworking
-                .selectedPreset().orElse(null);
-        if (graph == null || preset == null) {
+        CursorRay ray = CursorRaycaster.ray(client).orElse(null);
+        if (graph == null || ray == null) {
             return;
         }
+        updateGraphIndex(graph);
+        long window = client.getWindow().getWindow();
+        boolean offset = activeTool == RoadBuilderTool.REPLACE
+                && (GLFW.glfwGetKey(window, GLFW.GLFW_KEY_LEFT_SHIFT) == GLFW.GLFW_PRESS
+                || GLFW.glfwGetKey(window, GLFW.GLFW_KEY_RIGHT_SHIFT) == GLFW.GLFW_PRESS);
+        RoadSegmentHoverSelector.Hit target = null;
+        if (offset) {
+            if (!RoadBuilderClientNetworking.canSendSegmentOffsetIntent()) {
+                showTransient(client, Component.translatable("message.roadbuilder.server_unsupported"));
+                return;
+            }
+            target = segmentSelector.selectHit(ray).orElse(null);
+            if (target == null) {
+                return;
+            }
+        }
+        segmentDrag = new RoadSegmentDrag(graph, segmentSelector, target, ray);
+        segmentDrag.update(client, client.mouseHandler.xpos(), client.mouseHandler.ypos());
+    }
+
+    private void finishSegmentDrag(Minecraft client) {
+        RoadSegmentDrag drag = segmentDrag;
+        segmentDrag = null;
+        drag.update(client, client.mouseHandler.xpos(), client.mouseHandler.ypos());
+        List<RoadSegment> selection = drag.selection();
+        if (selection.isEmpty()) {
+            return;
+        }
+        RoadGraphSnapshot graph = currentGraph(client).orElse(null);
+        if (graph == null || graph.revision() != drag.graph.revision()
+                || !graph.dimension().equals(drag.graph.dimension())) {
+            showTransient(client, Component.translatable("message.roadbuilder.graph_changed"));
+            return;
+        }
+        if (drag.offsetsRoad()) {
+            if (drag.preview != null) {
+                requestSegmentOffset(client, graph, selection.get(0), drag.offset);
+            } else if (drag.offset != 0) {
+                showTransient(client, Component.translatable("status.roadbuilder.offset_invalid"));
+            }
+        } else if (activeTool == RoadBuilderTool.REPLACE) {
+            var preset = RoadBuilderClientNetworking.selectedPreset().orElse(null);
+            if (preset != null) {
+                segmentBatch = new RoadSegmentBatch(graph, selection, RoadSegmentBatch.Stage.REPLACE,
+                        preset, selectedStructure(), preserveReplacementType);
+                tickSegmentBatch(client);
+            }
+        } else if (selection.size() == 1) {
+            hoveredRemovalSegment = selection.get(0);
+            requestRemoval(client, RemovalRequestAction.PREVIEW);
+        } else {
+            segmentBatch = new RoadSegmentBatch(graph, selection, RoadSegmentBatch.Stage.PREVIEW, null, null, false);
+            removalPhase = RemovalUiPhase.PREVIEW_PENDING;
+            tickSegmentBatch(client);
+        }
+    }
+
+    private void requestSegmentOffset(Minecraft client, RoadGraphSnapshot graph, RoadSegment segment, int offset) {
         UUID requestId = UUID.randomUUID();
-        if (!RoadBuilderClientNetworking.sendSegmentReplaceIntent(
-                SegmentReplaceIntentC2SPacket.current(
-                        requestId,
-                        client.level.dimension().location(),
-                        hoveredRemovalSegment.id().value(),
-                        graph.revision(),
-                        preset.id(),
-                        preset.revision()
-                ).withStructure(preserveReplacementType
-                        ? hoveredRemovalSegment.presetSnapshot().structure().withDecorations(streetLamps, decorationSpacing)
-                        : selectedStructure()))) {
-            showTransient(
-                    client,
-                    Component.translatable("message.roadbuilder.server_unsupported")
-            );
+        var packet = SegmentReplaceIntentC2SPacket.current(requestId, graph.dimension().location(),
+                segment.id().value(), graph.revision(), segment.presetId(), segment.presetRevision())
+                .withLateralOffset(offset);
+        if (!RoadBuilderClientNetworking.sendSegmentReplaceIntent(packet)) {
+            showTransient(client, Component.translatable("message.roadbuilder.server_unsupported"));
             return;
         }
         pendingPlacementRequestId = requestId;
-        pendingPlacementDimension = client.level.dimension().location();
+        pendingPlacementDimension = graph.dimension().location();
+    }
+
+    private void tickSegmentBatch(Minecraft client) {
+        RoadSegmentBatch batch = segmentBatch;
+        if (batch == null) {
+            return;
+        }
+        boolean replacing = batch.stage == RoadSegmentBatch.Stage.REPLACE;
+        if (activeTool != (replacing ? RoadBuilderTool.REPLACE : RoadBuilderTool.BULLDOZER)
+                || client.level == null || !batch.dimension.equals(client.level.dimension().location())) {
+            clearSegmentBatch();
+            return;
+        }
+        if (batch.removalJob != null) {
+            return;
+        }
+        if (batch.request != null) {
+            if (++batch.waitTicks >= 200) {
+                failSegmentBatch(client, Component.translatable("message.roadbuilder.segment_batch_timeout"));
+            }
+            return;
+        }
+        RoadGraphSnapshot graph = currentGraph(client).orElse(null);
+        if (graph == null || graph.revision() < batch.revision) {
+            if (++batch.waitTicks >= 200) {
+                failSegmentBatch(client, Component.translatable("message.roadbuilder.segment_batch_timeout"));
+            }
+            return;
+        }
+        if (graph.revision() != batch.revision) {
+            failSegmentBatch(client, Component.translatable("message.roadbuilder.graph_changed"));
+            return;
+        }
+        if (batch.stage == RoadSegmentBatch.Stage.CONFIRM || batch.delay-- > 0) {
+            return;
+        }
+        // Demolishing one approach can retarget the surviving segments at its junction.
+        RoadSegment segment = graph.segments().get(batch.current().id());
+        if (segment == null) {
+            failSegmentBatch(client, Component.translatable("message.roadbuilder.graph_changed"));
+            return;
+        }
+        UUID request = UUID.randomUUID();
+        boolean sent;
+        if (replacing) {
+            var structure = batch.preserveStructure ? segment.presetSnapshot().structure()
+                    .withDecorations(batch.structure.streetLamps(), batch.structure.decorationSpacing())
+                    : batch.structure;
+            sent = RoadBuilderClientNetworking.sendSegmentReplaceIntent(
+                    SegmentReplaceIntentC2SPacket.current(request, batch.dimension, segment.id().value(),
+                            batch.revision, batch.preset.id(), batch.preset.revision()).withStructure(structure));
+        } else {
+            var action = batch.stage == RoadSegmentBatch.Stage.PREVIEW
+                    ? RemovalRequestAction.PREVIEW : RemovalRequestAction.EXECUTE;
+            sent = RoadBuilderClientNetworking.sendSegmentRemovalIntent(SegmentRemovalIntentC2SPacket.current(
+                    request, batch.dimension, segment.id().value(), batch.revision, action, RemovalMode.SAFE));
+        }
+        if (sent) {
+            batch.request = request;
+            batch.waitTicks = 0;
+        } else {
+            failSegmentBatch(client, Component.translatable("message.roadbuilder.server_unsupported"));
+        }
+    }
+
+    private void processBatchResult(Minecraft client) {
+        RoadSegmentBatch batch = segmentBatch;
+        if (batch == null || batch.request == null) {
+            return;
+        }
+        if (batch.stage == RoadSegmentBatch.Stage.REPLACE) {
+            var result = RoadBuilderClientNetworking.placementResult(batch.request).orElse(null);
+            if (result == null) {
+                return;
+            }
+            batch.request = null;
+            if (result.resultCode() == PlacementResultCode.ACCEPTED) {
+                advanceSegmentBatch(client);
+            } else if (result.resultCode() != PlacementResultCode.RATE_LIMITED || !batch.retryRateLimitedRequest()) {
+                failSegmentBatch(client, placementResultLabel(result.resultCode()));
+            }
+            return;
+        }
+        var result = RoadBuilderClientNetworking.removalResult(batch.request).orElse(null);
+        if (result == null) {
+            return;
+        }
+        batch.request = null;
+        if (result.resultCode() == RemovalResultCode.SUCCESS) {
+            if (batch.stage == RoadSegmentBatch.Stage.PREVIEW) {
+                batch.addPreview(result.summary().orElseThrow());
+            }
+            advanceSegmentBatch(client);
+        } else if (result.resultCode() == RemovalResultCode.QUEUED) {
+            batch.removalJob = result.operationId();
+            if (!batch.removalJob.equals(removalJob.id())) {
+                removalJob.start(batch.removalJob, batch.dimension, -1, null);
+            }
+        } else if (result.resultCode() != RemovalResultCode.RATE_LIMITED || !batch.retryRateLimitedRequest()) {
+            failSegmentBatch(client, removalResultLabel(result.resultCode()));
+        }
+    }
+
+    private void advanceSegmentBatch(Minecraft client) {
+        if (!segmentBatch.advance()) {
+            return;
+        }
+        if (segmentBatch.stage == RoadSegmentBatch.Stage.PREVIEW) {
+            segmentBatch.stage = RoadSegmentBatch.Stage.CONFIRM;
+            removalPhase = RemovalUiPhase.CONFIRM;
+            return;
+        }
+        String key = segmentBatch.stage == RoadSegmentBatch.Stage.REPLACE
+                ? "message.roadbuilder.batch_replaced" : "message.roadbuilder.batch_removed";
+        showTransient(client, Component.translatable(key, segmentBatch.selection.size()));
+        clearSegmentBatch();
+    }
+
+    private void failSegmentBatch(Minecraft client, Component reason) {
+        int completed = segmentBatch.stage == RoadSegmentBatch.Stage.REPLACE
+                || segmentBatch.stage == RoadSegmentBatch.Stage.REMOVE ? segmentBatch.index : 0;
+        showTransient(client, Component.translatable("message.roadbuilder.segment_batch_failed", completed, reason));
+        clearSegmentBatch();
+    }
+
+    private void clearSegmentBatch() {
+        if (segmentBatch != null && segmentBatch.stage != RoadSegmentBatch.Stage.REPLACE) {
+            resetRemovalInteraction();
+        }
+        segmentBatch = null;
     }
 
     private void requestDirectionInversion(Minecraft client) {
@@ -2675,16 +2939,17 @@ public final class StraightRoadToolController {
     }
 
     private boolean removalTargetUnderCursor(Minecraft client) {
-        if (removalTarget == null) {
+        if (removalTarget == null && segmentBatch == null) {
             return false;
         }
         RoadGraphSnapshot graph = currentGraph(client).orElse(null);
         CursorRay ray = CursorRaycaster.ray(client).orElse(null);
+        updateGraphIndex(graph);
         return graph != null
                 && ray != null
-                && RoadSegmentHoverSelector.select(graph, ray)
-                .map(RoadSegment::id)
-                .filter(removalTarget.id()::equals)
+                && segmentSelector.select(ray)
+                .filter(segment -> segmentBatch != null
+                        ? segmentBatch.selection.contains(segment) : removalTarget.id().equals(segment.id()))
                 .isPresent();
     }
 

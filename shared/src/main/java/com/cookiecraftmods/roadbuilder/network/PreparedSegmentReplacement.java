@@ -9,6 +9,7 @@ public record PreparedSegmentReplacement(
         RoadSegment original,
         List<RoadSegment> replacements,
         List<RoadNode> addedNodes,
+        List<RoadNode> movedNodes,
         List<LaneConnectorId> removedConnectorIds,
         List<LaneConnector> addedConnectors
 ) {
@@ -19,6 +20,7 @@ public record PreparedSegmentReplacement(
         Objects.requireNonNull(original, "original");
         replacements = List.copyOf(replacements);
         addedNodes = List.copyOf(addedNodes);
+        movedNodes = List.copyOf(movedNodes);
         removedConnectorIds = List.copyOf(Objects.requireNonNull(
                 removedConnectorIds, "removedConnectorIds"
         ));
@@ -30,10 +32,10 @@ public record PreparedSegmentReplacement(
                 || !original.startNodeId().equals(replacements.get(0).startNodeId())
                 || !original.endNodeId().equals(replacements.get(replacements.size() - 1).endNodeId())
                 || replacements.stream().anyMatch(segment -> !original.roadId().equals(segment.roadId()))
-                || replacements.size() == 1
-                        && !original.referenceGeometry().equals(replacements.get(0).referenceGeometry())) {
+                || movedNodes.stream().anyMatch(node -> !node.id().equals(original.startNodeId())
+                        && !node.id().equals(original.endNodeId()))) {
             throw new IllegalArgumentException(
-                    "replacement must preserve segment identity and geometry"
+                    "replacement must preserve segment and boundary node identities"
             );
         }
         for (int index = 0; index < addedNodes.size(); index++) {
@@ -47,7 +49,12 @@ public record PreparedSegmentReplacement(
 
     public PreparedSegmentReplacement(long expectedRevision, RoadSegment original, RoadSegment replacement,
             List<LaneConnectorId> removedConnectorIds, List<LaneConnector> addedConnectors) {
-        this(expectedRevision, original, List.of(replacement), List.of(), removedConnectorIds, addedConnectors);
+        this(expectedRevision, original, List.of(replacement), List.of(), List.of(), removedConnectorIds, addedConnectors);
+    }
+
+    public PreparedSegmentReplacement(long expectedRevision, RoadSegment original, List<RoadSegment> replacements,
+            List<RoadNode> addedNodes, List<LaneConnectorId> removedConnectorIds, List<LaneConnector> addedConnectors) {
+        this(expectedRevision, original, replacements, addedNodes, List.of(), removedConnectorIds, addedConnectors);
     }
 
     public RoadSegment replacement() {

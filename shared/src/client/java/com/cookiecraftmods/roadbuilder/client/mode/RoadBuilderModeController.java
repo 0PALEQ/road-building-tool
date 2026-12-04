@@ -159,6 +159,7 @@ public final class RoadBuilderModeController {
         Objects.requireNonNull(client, "client");
         if (isActive()) {
             cameraController.handleCursorPosition(client, window, x, y);
+            straightRoadTool.handleSegmentDrag(client, window, x, y);
         }
     }
 

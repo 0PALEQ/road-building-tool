@@ -6,12 +6,29 @@ import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.geometry.RoadVector;
 import com.cookiecraftmods.roadbuilder.geometry.StraightGeometry;
 import com.cookiecraftmods.roadbuilder.preset.LaneTravelDirection;
+import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RoadLaneDirectionRendererTest {
+    @Test
+    void straightLaneStripKeepsTrimmedEndsAndRendersWhenOnlyItsMiddleIsInRange() {
+        var road = new StraightGeometry(new RoadPoint(0, 64, 0), new RoadPoint(90, 64, 0));
+        var lane = new OffsetGeometry(road, 2, true);
+        var sections = RoadLaneDirectionRenderer.sampleSections(lane, 5, 85);
+
+        assertEquals(11, sections.size());
+        var first = sections.get(0);
+        var last = sections.get(sections.size() - 1);
+        assertEquals(lane.sample(5).position(), first.center());
+        assertEquals(lane.sample(85).position(), last.center());
+        assertEquals(0.92, first.edges().left().distanceTo(first.edges().right()), 1e-9);
+        assertTrue(RoadLaneDirectionRenderer.spanInRange(
+                new Vec3(81, 64, first.center().z()), first.center(), sections.get(1).center(), 1));
+    }
+
     @Test
     void cachedBoundsContainCurvedBackwardLanesAndExcludeDistantCameras() {
         var curve = new com.cookiecraftmods.roadbuilder.geometry.QuadraticBezierGeometry(

@@ -20,6 +20,7 @@ final class RoadPacketTypes {
         SegmentDirectionInvertIntentC2SPacket.TYPE.registerC2S();
         SegmentRemovalIntentC2SPacket.TYPE.registerC2S();
         SegmentReplaceIntentC2SPacket.TYPE.registerC2S();
+        SegmentReplaceIntentC2SPacket.OFFSET_TYPE.registerC2S();
         StraightRoadIntentC2SPacket.TYPE.registerC2S();
 
         ConstructionJobCancelResultS2CPacket.TYPE.registerS2C();

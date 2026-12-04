@@ -409,6 +409,29 @@ public final class RoadGraph {
             replacements = divideByStructure(replacement, plan.cuts(),
                     plan.types().stream().map(settings::resolve).toList(), addedNodes, generated, true);
         }
+        return prepareSegmentReplacement(original, replacements, addedNodes, List.of(), generated);
+    }
+
+    public PreparedSegmentReplacement prepareSegmentOffset(RoadSegmentId segmentId, int offset) {
+        RoadSegment original = segments.get(segmentId);
+        if (original == null) {
+            throw new IllegalArgumentException("unknown road segment " + segmentId);
+        }
+        ReferenceGeometry geometry = RoadSegmentOffset.geometry(original, segments.values(), offset);
+        RoadSegment replacement = recreateSegment(original, original.id(), original.startNodeId(),
+                original.endNodeId(), geometry, original.lanes().stream().map(RoadLane::id).toList());
+        List<RoadNode> movedNodes = new ArrayList<>(2);
+        if (!geometry.start().equals(original.referenceGeometry().start())) {
+            movedNodes.add(new RoadNode(original.startNodeId(), geometry.start()));
+        }
+        if (!geometry.end().equals(original.referenceGeometry().end())) {
+            movedNodes.add(new RoadNode(original.endNodeId(), geometry.end()));
+        }
+        return prepareSegmentReplacement(original, List.of(replacement), List.of(), movedNodes, new HashSet<>());
+    }
+
+    private PreparedSegmentReplacement prepareSegmentReplacement(RoadSegment original, List<RoadSegment> replacements,
+            List<RoadNode> addedNodes, List<RoadNode> movedNodes, Set<UUID> generated) {
         Set<RoadLaneId> oldLanes = original.lanes().stream()
                 .map(RoadLane::id)
                 .collect(java.util.stream.Collectors.toSet());
@@ -429,7 +452,7 @@ public final class RoadGraph {
                 generated
         );
         PreparedSegmentReplacement edit = new PreparedSegmentReplacement(
-                revision, original, replacements, addedNodes, removed, added
+                revision, original, replacements, addedNodes, movedNodes, removed, added
         );
         previewSegmentReplacement(edit);
         return edit;
@@ -450,6 +473,12 @@ public final class RoadGraph {
                 new HashMap<>(before.segments());
         edit.replacements().forEach(segment -> candidateSegments.put(segment.id(), segment));
         Map<RoadNodeId, RoadNode> candidateNodes = new HashMap<>(before.nodes());
+        for (RoadNode movedNode : edit.movedNodes()) {
+            if (incidentSegments(movedNode.id()).size() != 1) {
+                throw new IllegalArgumentException("replacement cannot move a shared node");
+            }
+            candidateNodes.put(movedNode.id(), movedNode);
+        }
         for (RoadNode node : edit.addedNodes()) {
             if (candidateNodes.putIfAbsent(node.id(), node) != null) {
                 throw new IllegalArgumentException("replacement node ID already exists");
@@ -481,6 +510,7 @@ public final class RoadGraph {
         RoadSegment removed = segments.remove(edit.original().id());
         removed.lanes().forEach(lane -> lanes.remove(lane.id()));
         edit.addedNodes().forEach(node -> nodes.put(node.id(), node));
+        edit.movedNodes().forEach(node -> nodes.put(node.id(), node));
         for (RoadSegment segment : edit.replacements()) {
             segments.put(segment.id(), segment);
             segment.lanes().forEach(lane -> lanes.put(lane.id(), lane));

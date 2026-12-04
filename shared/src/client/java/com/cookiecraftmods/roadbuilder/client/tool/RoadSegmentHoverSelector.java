@@ -1,70 +1,109 @@
 package com.cookiecraftmods.roadbuilder.client.tool;
 
+import com.cookiecraftmods.roadbuilder.geometry.PathSample;
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.geometry.RoadVector;
-import com.cookiecraftmods.roadbuilder.network.RoadGraphSnapshot;
 import com.cookiecraftmods.roadbuilder.network.RoadSegment;
+import com.cookiecraftmods.roadbuilder.network.RoadSegmentId;
 
 import java.util.Comparator;
-import java.util.Objects;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 
-public final class RoadSegmentHoverSelector {
+final class RoadSegmentHoverSelector {
     private static final double EXTRA_PICK_RADIUS = 0.75;
     private static final double PARALLEL_EPSILON = 1.0E-9;
 
-    private RoadSegmentHoverSelector() {
+    private static final int MAXIMUM_CACHED_SEGMENTS = 64;
+    private static final Comparator<Candidate> PICK_ORDER = Comparator
+            .comparingDouble(Candidate::distance)
+            .thenComparingDouble(Candidate::rayDistance)
+            .thenComparing(candidate -> candidate.segment().id());
+
+    private final RoadSnapIndex index;
+    private final Map<RoadSegmentId, RoadPoint[]> samples = new LinkedHashMap<>(16, 0.75f, true);
+    private CursorRay lastRay;
+    private Optional<Candidate> lastCandidate = Optional.empty();
+
+    RoadSegmentHoverSelector(RoadSnapIndex index) {
+        this.index = index;
     }
 
-    public static Optional<RoadSegment> select(
-            RoadGraphSnapshot snapshot,
-            CursorRay ray
-    ) {
-        Objects.requireNonNull(snapshot, "snapshot");
-        Objects.requireNonNull(ray, "ray");
-        return snapshot.segments().values().stream()
-                .map(segment -> candidate(segment, ray))
-                .flatMap(Optional::stream)
-                .min(Comparator
-                        .comparingDouble(Candidate::distance)
-                        .thenComparingDouble(Candidate::rayDistance)
-                        .thenComparing(candidate -> candidate.segment().id()))
-                .map(Candidate::segment);
+    Optional<RoadSegment> select(CursorRay ray) {
+        return selectCandidate(ray).map(Candidate::segment);
     }
 
-    private static Optional<Candidate> candidate(RoadSegment segment, CursorRay ray) {
+    Optional<Hit> selectHit(CursorRay ray) {
+        return selectCandidate(ray).map(candidate -> new Hit(candidate.segment(),
+                candidate.segment().referenceGeometry().sample(candidate.pathDistance())));
+    }
+
+    private Optional<Candidate> selectCandidate(CursorRay ray) {
+        if (!ray.equals(lastRay)) {
+            Candidate best = null;
+            for (RoadSegment segment : index.segmentsAlong(ray)) {
+                Candidate candidate = candidate(segment, ray);
+                if (candidate != null && (best == null || PICK_ORDER.compare(candidate, best) < 0)) {
+                    best = candidate;
+                }
+            }
+            lastCandidate = Optional.ofNullable(best);
+            lastRay = ray;
+        }
+        return lastCandidate;
+    }
+
+    private RoadPoint[] samples(RoadSegment segment) {
+        RoadPoint[] cached = samples.get(segment.id());
+        if (cached != null) {
+            return cached;
+        }
+        var geometry = segment.referenceGeometry();
+        double length = geometry.length();
+        int count = Math.max(1, Math.min(2_048, (int) Math.ceil(length / 0.5)));
+        RoadPoint[] points = new RoadPoint[count + 1];
+        for (int i = 0; i <= count; i++) {
+            double distance = i == count ? length : length * i / count;
+            points[i] = geometry.sample(distance).position();
+        }
+        if (samples.size() == MAXIMUM_CACHED_SEGMENTS) {
+            samples.remove(samples.keySet().iterator().next());
+        }
+        samples.put(segment.id(), points);
+        return points;
+    }
+
+    private Candidate candidate(RoadSegment segment, CursorRay ray) {
         double length = segment.referenceGeometry().length();
-        int sampleCount = Math.max(
-                1,
-                Math.min(2_048, (int) Math.ceil(length / 0.5))
-        );
+        RoadPoint[] points = samples(segment);
+        int sampleCount = points.length - 1;
         Candidate best = null;
-        RoadPoint start = segment.referenceGeometry().sample(0.0).position();
+        double previousDistance = 0;
         for (int index = 1; index <= sampleCount; index++) {
             double distance = index == sampleCount
                     ? length
                     : length * index / sampleCount;
-            RoadPoint end = segment.referenceGeometry()
-                    .sample(distance)
-                    .position();
-            Candidate candidate = lineCandidate(segment, ray, start, end)
-                    .orElse(null);
+            Candidate candidate = lineCandidate(
+                    segment, ray, points[index - 1], points[index], previousDistance, distance);
             if (candidate != null && (best == null
                     || candidate.distance() < best.distance()
                     || candidate.distance() == best.distance()
                     && candidate.rayDistance() < best.rayDistance())) {
                 best = candidate;
             }
-            start = end;
+            previousDistance = distance;
         }
-        return Optional.ofNullable(best);
+        return best;
     }
 
-    private static Optional<Candidate> lineCandidate(
+    private static Candidate lineCandidate(
             RoadSegment segment,
             CursorRay ray,
             RoadPoint start,
-            RoadPoint end
+            RoadPoint end,
+            double from,
+            double to
     ) {
         RoadVector segmentVector = start.vectorTo(end);
         RoadVector originToStart = ray.origin().vectorTo(start);
@@ -72,7 +111,7 @@ public final class RoadSegmentHoverSelector {
 
         double segmentLengthSquared = segmentVector.dot(segmentVector);
         if (segmentLengthSquared == 0.0) {
-            return Optional.empty();
+            return null;
         }
         double directionDotSegment = direction.dot(segmentVector);
         double directionDotOffset = direction.dot(originToStart);
@@ -104,15 +143,18 @@ public final class RoadSegmentHoverSelector {
         double pickRadius = segment.presetSnapshot().surfaceBlockWidth() / 2.0
                 + EXTRA_PICK_RADIUS;
         if (distance > pickRadius) {
-            return Optional.empty();
+            return null;
         }
-        return Optional.of(new Candidate(segment, distance, rayDistance));
+        return new Candidate(segment, distance, rayDistance, from + (to - from) * segmentParameter);
     }
 
     private static double clamp(double value, double minimum, double maximum) {
         return Math.max(minimum, Math.min(maximum, value));
     }
 
-    private record Candidate(RoadSegment segment, double distance, double rayDistance) {
+    record Hit(RoadSegment segment, PathSample sample) {
+    }
+
+    private record Candidate(RoadSegment segment, double distance, double rayDistance, double pathDistance) {
     }
 }

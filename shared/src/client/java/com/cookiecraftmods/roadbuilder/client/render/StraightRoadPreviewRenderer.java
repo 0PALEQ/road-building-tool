@@ -15,9 +15,13 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.WeakHashMap;
 
 public final class StraightRoadPreviewRenderer {
+    private final Map<ReferenceGeometry, List<RawRoadPreview.CrossSection>> highlightSections = new WeakHashMap<>();
+
     public void render(RoadWorldRenderFrame context, StraightRoadToolController tool) {
         Objects.requireNonNull(context, "context");
         Objects.requireNonNull(tool, "tool");
@@ -39,14 +43,16 @@ public final class StraightRoadPreviewRenderer {
                 List<RawRoadPreview.CrossSection> sections =
                         preview.crossSections();
                 for (int index = 0; index < sections.size() - 1; index++) {
-                    renderPreviewQuad(
+                    renderStripQuad(
                             matrices,
                             fill,
                             sections.get(index),
                             sections.get(index + 1),
                             previewRed,
                             previewGreen,
-                            previewBlue
+                            previewBlue,
+                            0.28F,
+                            1.02
                     );
                 }
                 VertexConsumer edgeLines = RoadWorldRendering.lines(consumers);
@@ -78,12 +84,13 @@ public final class StraightRoadPreviewRenderer {
                 );
             }
 
-            tool.removalHighlightGeometry().ifPresent(geometry ->
-                    renderSegmentHighlight(matrices, consumers, geometry)
-            );
-
-            var nodeMarkers = tool.visibleNodeMarkers();
             VertexConsumer nodeFill = RoadWorldRendering.fill(consumers);
+            tool.segmentHighlightGeometries().forEach(geometry ->
+                    renderSegmentHighlight(matrices, nodeFill, geometry, 0.95F, 0.25F, 0.12F));
+            tool.segmentOffsetPreview().ifPresent(geometry ->
+                    renderSegmentHighlight(matrices, nodeFill, geometry, 0.12F, 0.75F, 0.95F));
+
+            var nodeMarkers = tool.visibleNodeMarkers(cameraPosition);
             for (RoadNodeMarker marker : nodeMarkers) {
                 renderNodeMarkerFill(matrices, nodeFill, marker);
             }
@@ -210,21 +217,23 @@ public final class StraightRoadPreviewRenderer {
         }
     }
 
-    private static void renderPreviewQuad(
+    static void renderStripQuad(
             PoseStack matrices,
             VertexConsumer fill,
             RawRoadPreview.CrossSection first,
             RawRoadPreview.CrossSection second,
             float red,
             float green,
-            float blue
+            float blue,
+            float alpha,
+            double height
     ) {
-        previewVertex(matrices, fill, first.left(), red, green, blue);
-        previewVertex(matrices, fill, first.right(), red, green, blue);
-        previewVertex(matrices, fill, second.left(), red, green, blue);
-        previewVertex(matrices, fill, first.right(), red, green, blue);
-        previewVertex(matrices, fill, second.right(), red, green, blue);
-        previewVertex(matrices, fill, second.left(), red, green, blue);
+        previewVertex(matrices, fill, first.left(), red, green, blue, alpha, height);
+        previewVertex(matrices, fill, first.right(), red, green, blue, alpha, height);
+        previewVertex(matrices, fill, second.left(), red, green, blue, alpha, height);
+        previewVertex(matrices, fill, first.right(), red, green, blue, alpha, height);
+        previewVertex(matrices, fill, second.right(), red, green, blue, alpha, height);
+        previewVertex(matrices, fill, second.left(), red, green, blue, alpha, height);
     }
 
     private static void previewVertex(
@@ -233,11 +242,13 @@ public final class StraightRoadPreviewRenderer {
             RoadPoint point,
             float red,
             float green,
-            float blue
+            float blue,
+            float alpha,
+            double height
     ) {
         RoadVertices.color(
-                fill, matrices.last(), (float) point.x(), (float) (point.y() + 1.02), (float) point.z(),
-                red, green, blue, 0.28F
+                fill, matrices.last(), (float) point.x(), (float) (point.y() + height), (float) point.z(),
+                red, green, blue, alpha
         );
     }
 
@@ -391,32 +402,20 @@ public final class StraightRoadPreviewRenderer {
         );
     }
 
-    private static void renderSegmentHighlight(
+    private void renderSegmentHighlight(
             PoseStack matrices,
-            MultiBufferSource consumers,
-            ReferenceGeometry geometry
+            VertexConsumer fill,
+            ReferenceGeometry geometry,
+            float red,
+            float green,
+            float blue
     ) {
-        double length = geometry.length();
-        int sampleCount = SegmentHighlightSampling.sampleCount(length);
-        for (int index = 0; index <= sampleCount; index++) {
-            double distance = SegmentHighlightSampling.distance(length, sampleCount, index);
-            var point = geometry.sample(distance).position();
-            RoadWorldRendering.filledBox(
-                    matrices,
-                    consumers,
-                    new AABB(
-                            point.x() - 0.16,
-                            point.y() + 1.04,
-                            point.z() - 0.16,
-                            point.x() + 0.16,
-                            point.y() + 1.16,
-                            point.z() + 0.16
-                    ),
-                    0.95F,
-                    0.25F,
-                    0.12F,
-                    0.72F
-            );
+        // A narrow strip follows the centerline without submitting a cube at every sample.
+        var sections = highlightSections.computeIfAbsent(geometry,
+                path -> new RawRoadPreview(path, 0.32).crossSections());
+        for (int i = 1; i < sections.size(); i++) {
+            renderStripQuad(matrices, fill, sections.get(i - 1), sections.get(i),
+                    red, green, blue, 0.72F, 1.10);
         }
     }
 }

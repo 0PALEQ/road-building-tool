@@ -129,6 +129,55 @@ class RoadGraphTest {
     }
 
     @Test
+    void offsetMovesTerminalNodesAndPreservesSegmentAndLaneIdentity() {
+        RoadGraph graph = new RoadGraph(Level.OVERWORLD);
+        var addition = graph.prepareStraightRoad(EASTBOUND, PRESET_ID, PRESET, TrafficHandedness.RHT);
+        graph.applyAddition(addition);
+        var original = addition.segment();
+        var before = graph.snapshot();
+
+        var offset = graph.prepareSegmentOffset(original.id(), 8);
+
+        assertEquals(before, graph.snapshot());
+        assertEquals(2, offset.movedNodes().size());
+        graph.applySegmentReplacement(offset);
+        var moved = graph.segment(original.id()).orElseThrow();
+        assertEquals(new RoadPoint(0.5, 64, -7.5), moved.referenceGeometry().start());
+        assertEquals(new RoadPoint(10.5, 64, -7.5), moved.referenceGeometry().end());
+        assertEquals(moved.referenceGeometry().start(), graph.node(original.startNodeId()).orElseThrow().position());
+        assertEquals(moved.referenceGeometry().end(), graph.node(original.endNodeId()).orElseThrow().position());
+        assertEquals(original.presetSnapshot(), moved.presetSnapshot());
+        assertEquals(original.lanes().stream().map(RoadLane::id).toList(),
+                moved.lanes().stream().map(RoadLane::id).toList());
+        assertEquals(before.revision() + 1, graph.revision());
+    }
+
+    @Test
+    void offsetKeepsSharedJunctionsConnected() {
+        RoadGraph graph = new RoadGraph(Level.OVERWORLD);
+        var road = new StraightGeometry(EASTBOUND.start(), new RoadPoint(40.5, 64, 0.5));
+        var addition = graph.prepareStraightRoad(road, PRESET_ID, PRESET, TrafficHandedness.RHT);
+        graph.applyAddition(addition);
+        var extension = graph.prepareStraightRoadNetwork(new StraightGeometry(
+                road.end(), new RoadPoint(70.5, 64, 0.5)), PRESET_ID, PRESET, TrafficHandedness.RHT);
+        graph.applyNetworkMutation(extension);
+        var original = graph.segment(addition.segment().id()).orElseThrow();
+        var neighbor = extension.placedSegments().get(0);
+        assertEquals(original.endNodeId(), neighbor.startNodeId());
+        var sharedNode = graph.node(original.endNodeId()).orElseThrow();
+
+        var offset = graph.prepareSegmentOffset(original.id(), 6);
+        graph.applySegmentReplacement(offset);
+
+        var moved = graph.segment(original.id()).orElseThrow();
+        assertEquals(1, offset.movedNodes().size());
+        assertEquals(sharedNode, graph.node(original.endNodeId()).orElseThrow());
+        assertEquals(original.referenceGeometry().end(), moved.referenceGeometry().end());
+        assertEquals(neighbor, graph.segment(neighbor.id()).orElseThrow());
+        assertFalse(graph.snapshot().connectors().isEmpty());
+    }
+
+    @Test
     void parallelPairPreparesWithoutMutatingAndCommitsAtOneRevision() {
         RoadGraph graph = new RoadGraph(Level.OVERWORLD);
         var parallel = com.cookiecraftmods.roadbuilder.geometry.ParallelRoadGeometry.create(EASTBOUND, 16);

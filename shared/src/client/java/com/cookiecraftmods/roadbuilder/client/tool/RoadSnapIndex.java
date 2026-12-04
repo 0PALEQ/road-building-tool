@@ -12,7 +12,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-// This makes distant roads never reach the expensive snap solver
+// Shared spatial lookup for snapping, node markers and ray picking.
 final class RoadSnapIndex {
     private static final double CELL_SIZE = 64.0;
     private final Map<Cell, Set<RoadSegment>> segments = new HashMap<>();
@@ -65,10 +65,24 @@ final class RoadSnapIndex {
         return List.copyOf(result);
     }
 
+    Set<RoadSegment> segmentsAlong(CursorRay ray) {
+        RoadPoint start = ray.origin();
+        RoadPoint end = start.add(ray.direction().scale(ray.maximumDistance()));
+        return query(segments,
+                Math.min(start.x(), end.x()), Math.max(start.x(), end.x()),
+                Math.min(start.z(), end.z()), Math.max(start.z(), end.z()));
+    }
+
     private static <T> Set<T> query(Map<Cell, Set<T>> index, RoadPoint point, double radius) {
+        return query(index, point.x() - radius, point.x() + radius,
+                point.z() - radius, point.z() + radius);
+    }
+
+    private static <T> Set<T> query(Map<Cell, Set<T>> index,
+                                   double minX, double maxX, double minZ, double maxZ) {
         Set<T> result = new LinkedHashSet<>();
-        for (int x = coordinate(point.x() - radius); x <= coordinate(point.x() + radius); x++) {
-            for (int z = coordinate(point.z() - radius); z <= coordinate(point.z() + radius); z++) {
+        for (int x = coordinate(minX); x <= coordinate(maxX); x++) {
+            for (int z = coordinate(minZ); z <= coordinate(maxZ); z++) {
                 Set<T> values = index.get(new Cell(x, z));
                 if (values != null) {
                     result.addAll(values);
