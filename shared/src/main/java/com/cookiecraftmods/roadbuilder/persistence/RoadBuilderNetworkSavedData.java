@@ -1,5 +1,6 @@
 package com.cookiecraftmods.roadbuilder.persistence;
 
+import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
 import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.geometry.CubicBezierGeometry;
@@ -589,6 +590,11 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
         } else if (snapshot.sunkenRoad()) {
             tag.putBoolean("sunken_road", true);
         }
+        RoadDecorationSpacing spacing = snapshot.structure().decorationSpacing();
+        if (!spacing.equals(RoadDecorationSpacing.DEFAULTS)) {
+            tag.putInt("lamp_spacing", spacing.lamps());
+            tag.putInt("tree_spacing", spacing.trees());
+        }
         tag.putString(SURFACE_BLOCK_KEY, snapshot.surfaceBlock().toString());
         if (!snapshot.pavementBlocks().equals(RoadMaterialPalette.pavementUnderlay(
                 snapshot.surfaceBlock(), snapshot.surfaceBands()))) {
@@ -1028,6 +1034,14 @@ public final class RoadBuilderNetworkSavedData extends RoadSavedData {
                     || structure.type() == RoadStructureSettings.Type.AUTOMATIC) {
                 throw malformed(path + ".structure_settings must contain a concrete road configuration");
             }
+        }
+        if (tag.contains("lamp_spacing") || tag.contains("tree_spacing")) {
+            presetKeys.add("lamp_spacing");
+            presetKeys.add("tree_spacing");
+            var spacing = new RoadDecorationSpacing(
+                    readInt(tag.get("lamp_spacing"), path + ".lamp_spacing"),
+                    readInt(tag.get("tree_spacing"), path + ".tree_spacing"));
+            structure = structure.withDecorations(structure.streetLamps(), spacing);
         }
         requireExactKeys(tag, presetKeys, path);
         ResourceLocation sourceId = readResourceId(tag.get(SOURCE_ID_KEY), path + ".source_id");

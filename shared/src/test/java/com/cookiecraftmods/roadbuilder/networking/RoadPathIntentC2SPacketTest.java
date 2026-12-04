@@ -5,6 +5,7 @@ import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
 import com.cookiecraftmods.roadbuilder.geometry.MultiCurveGeometry;
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.geometry.RoundaboutGeometry;
+import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
 import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
 import net.minecraft.network.FriendlyByteBuf;
@@ -53,7 +54,8 @@ class RoadPathIntentC2SPacketTest {
         var packet = RoadPathIntentC2SPacket.current(REQUEST_ID, DIMENSION, PRESET, 1,
                 RoadPathIntentC2SPacket.PathType.STRAIGHT,
                 List.of(new RoadPoint(0, 64, 0), new RoadPoint(30, 64, 0)))
-                .withStructure(com.cookiecraftmods.roadbuilder.network.RoadStructureSettings.LEGACY.withStreetLamps(false))
+                .withStructure(RoadStructureSettings.LEGACY
+                        .withDecorations(false, new RoadDecorationSpacing(8, 24)))
                 .withSunkenRoad(true).withParallelOffset(8);
         FriendlyByteBuf buffer = PacketByteBufs.create();
         try {

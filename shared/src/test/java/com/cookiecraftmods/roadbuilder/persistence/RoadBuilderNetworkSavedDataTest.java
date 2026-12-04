@@ -11,6 +11,7 @@ import com.cookiecraftmods.roadbuilder.geometry.StraightGeometry;
 import com.cookiecraftmods.roadbuilder.geometry.QuadraticBezierGeometry;
 import com.cookiecraftmods.roadbuilder.network.PreparedRoadAddition;
 import com.cookiecraftmods.roadbuilder.network.PreparedSegmentRemoval;
+import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
 import com.cookiecraftmods.roadbuilder.network.RoadGraphLimits;
 import com.cookiecraftmods.roadbuilder.network.RoadGraphSnapshot;
 import com.cookiecraftmods.roadbuilder.network.RoadId;
@@ -221,7 +222,8 @@ class RoadBuilderNetworkSavedDataTest {
         var data = RoadBuilderNetworkSavedData.create(Level.OVERWORLD);
         data.graph().applyNetworkMutation(data.graph().prepareRoadNetwork(
                 new StraightGeometry(new RoadPoint(0.5, 64, 0.5), new RoadPoint(40.5, 64, 0.5)),
-                PRESET_ID, preset, TrafficHandedness.RHT, RoadStructureSettings.LEGACY.withStreetLamps(false)));
+                PRESET_ID, preset, TrafficHandedness.RHT,
+                RoadStructureSettings.LEGACY.withDecorations(false, new RoadDecorationSpacing(8, 24))));
         assertFalse(data.graph().snapshot().segments().values().iterator().next().presetSnapshot().structure().streetLamps());
         var snapshot = data.graph().snapshot();
         assertEquals(pavement, snapshot.segments().values().iterator().next().presetSnapshot().pavementBlocks());

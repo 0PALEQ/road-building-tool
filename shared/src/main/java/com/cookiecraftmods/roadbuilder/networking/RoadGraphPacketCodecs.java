@@ -1,5 +1,6 @@
 package com.cookiecraftmods.roadbuilder.networking;
 
+import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
 import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.geometry.CubicBezierGeometry;
@@ -62,6 +63,8 @@ import java.util.Objects;
 import java.util.Set;
 
 public final class RoadGraphPacketCodecs {
+    // Default spacing uses the original one-byte structure field.
+    private static final int CUSTOM_DECORATION_SPACING = 0x80;
     static final int MAXIMUM_LANES_PER_SEGMENT = 64;
     private static final int FORMAT_V2_MARKER = 0x52424702;
     private static final int FORMAT_V3_MARKER = 0x52424703;
@@ -73,6 +76,24 @@ public final class RoadGraphPacketCodecs {
     private static final double MAX_ABSOLUTE_COORDINATE = 30_000_000.0;
 
     private RoadGraphPacketCodecs() {
+    }
+
+    static void writeStructureSettings(FriendlyByteBuf buffer, RoadStructureSettings structure) {
+        RoadDecorationSpacing spacing = structure.decorationSpacing();
+        boolean custom = !spacing.equals(RoadDecorationSpacing.DEFAULTS);
+        buffer.writeByte(structure.serializedId() | (custom ? CUSTOM_DECORATION_SPACING : 0));
+        if (custom) {
+            buffer.writeVarInt(spacing.lamps());
+            buffer.writeVarInt(spacing.trees());
+        }
+    }
+
+    static RoadStructureSettings readStructureSettings(FriendlyByteBuf buffer) {
+        int flags = buffer.readUnsignedByte();
+        RoadStructureSettings structure = RoadStructureSettings.fromSerializedId(flags & ~CUSTOM_DECORATION_SPACING);
+        return (flags & CUSTOM_DECORATION_SPACING) == 0 ? structure
+                : structure.withDecorations(structure.streetLamps(),
+                        new RoadDecorationSpacing(buffer.readVarInt(), buffer.readVarInt()));
     }
 
         public static byte[] encodeDelta(RoadGraphDelta delta) {
@@ -444,7 +465,7 @@ public final class RoadGraphPacketCodecs {
         buffer.writeVarInt(segment.presetRevision());
 
         RoadPresetSnapshot preset = segment.presetSnapshot();
-        buffer.writeByte(preset.structure().serializedId());
+        writeStructureSettings(buffer, preset.structure());
         buffer.writeVarInt(preset.surfaceBlockWidth());
         PacketValidation.writeBoundedId(buffer, preset.surfaceBlock());
         buffer.writeVarInt(preset.pavementBlocks().size() - 1);
@@ -502,7 +523,7 @@ public final class RoadGraphPacketCodecs {
         if (presetRevision < 1) {
             throw new IllegalArgumentException("preset revision must be positive");
         }
-        RoadStructureSettings structure = RoadStructureSettings.fromSerializedId(buffer.readUnsignedByte());
+        RoadStructureSettings structure = readStructureSettings(buffer);
         int surfaceWidth = buffer.readVarInt();
         ResourceLocation surfaceBlock = PacketValidation.readBoundedId(buffer, "surfaceBlock");
         List<ResourceLocation> pavementBlocks = new ArrayList<>();

@@ -6,6 +6,7 @@ import com.cookiecraftmods.roadbuilder.client.config.RoadBuilderClientPreference
 import com.cookiecraftmods.roadbuilder.client.tool.RoadSnapPriority;
 import com.cookiecraftmods.roadbuilder.client.tool.RoadSnapSettings;
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
+import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
@@ -134,10 +135,12 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
             addToggle("invert_vertical_drag", () -> invertVerticalDrag, value -> invertVerticalDrag = value);
         } else if (section == Section.CONSTRUCTION) {
             addToggle("street_lamps", () -> streetLamps, value -> streetLamps = value);
+            addDistance(Distance.LAMP_SPACING);
+            addDistance(Distance.TREE_SPACING);
         } else {
-            for (Distance distance : Distance.values()) {
-                addDistance(distance);
-            }
+            addDistance(Distance.SNAP_RANGE);
+            addDistance(Distance.GRID_SPACING);
+            addDistance(Distance.GUIDELINE_RANGE);
             addToggle("grid_enabled", () -> gridEnabled, value -> gridEnabled = value);
             addToggle("tangent_enabled", () -> tangentEnabled, value -> tangentEnabled = value);
             RoadTextButton cycle = addRenderableWidget(new RoadTextButton(
@@ -220,9 +223,9 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
 
     private UiRectangle row(String key) {
         int rowCount = switch (section) {
-            case CAMERA -> 3;
+            case CAMERA, CONSTRUCTION -> 3;
             case SNAPPING -> 6;
-            case CONSTRUCTION, SERVER -> 1;
+            case SERVER -> 1;
         };
         int rowStep = Math.min(32, Math.max(1, (body.height() - PADDING) / rowCount));
         int rowHeight = Math.max(1, Math.min(20, rowStep - 2));
@@ -260,7 +263,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
         box.setMaxLength(32);
         box.setValue(distances.get(distance));
         box.setTextColor(TEXT_PRIMARY);
-        box.setTooltip(Tooltip.create(text("distance_hint",
+        box.setTooltip(Tooltip.create(text(distance.wholeBlocks ? "whole_distance_hint" : "distance_hint",
                 formatDistance(distance.minimum), formatDistance(distance.maximum))));
         box.setResponder(value -> {
             distances.put(distance, value);
@@ -296,6 +299,8 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
         distances.put(Distance.SNAP_RANGE, formatDistance(preferences.snapRange()));
         distances.put(Distance.GRID_SPACING, formatDistance(preferences.snapGridSpacing()));
         distances.put(Distance.GUIDELINE_RANGE, formatDistance(preferences.guidelineRange()));
+        distances.put(Distance.LAMP_SPACING, Integer.toString(preferences.decorationSpacing().lamps()));
+        distances.put(Distance.TREE_SPACING, Integer.toString(preferences.decorationSpacing().trees()));
     }
 
     private static String formatDistance(double value) {
@@ -304,7 +309,8 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
 
     private double readDistance(Distance distance) {
         try {
-            double value = Double.parseDouble(distances.get(distance).strip().replace(',', '.'));
+            String input = distances.get(distance).strip();
+            double value = distance.wholeBlocks ? Integer.parseInt(input) : Double.parseDouble(input.replace(',', '.'));
             if (value >= distance.minimum && value <= distance.maximum) {
                 return value;
             }
@@ -318,13 +324,17 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
         double snapRange = readDistance(Distance.SNAP_RANGE);
         double gridSpacing = readDistance(Distance.GRID_SPACING);
         double guidelineRange = readDistance(Distance.GUIDELINE_RANGE);
-        if (Double.isNaN(snapRange) || Double.isNaN(gridSpacing) || Double.isNaN(guidelineRange)) {
+        double lampSpacing = readDistance(Distance.LAMP_SPACING);
+        double treeSpacing = readDistance(Distance.TREE_SPACING);
+        if (Double.isNaN(snapRange) || Double.isNaN(gridSpacing) || Double.isNaN(guidelineRange)
+                || Double.isNaN(lampSpacing) || Double.isNaN(treeSpacing)) {
             return null;
         }
         return new RoadBuilderClientPreferences(
                 RoadBuilderClientPreferences.CURRENT_SCHEMA_VERSION,
                 invertMovement, invertHorizontalDrag, invertVerticalDrag,
-                snapRange, gridSpacing, priority, gridEnabled, tangentEnabled, guidelineRange, streetLamps);
+                snapRange, gridSpacing, priority, gridEnabled, tangentEnabled, guidelineRange, streetLamps,
+                new RoadDecorationSpacing((int) lampSpacing, (int) treeSpacing));
     }
 
     private void draftChanged() {
@@ -445,16 +455,24 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
     private enum Distance {
         SNAP_RANGE("snap_range", RoadSnapSettings.MIN_RANGE, RoadSnapSettings.MAX_RANGE),
         GRID_SPACING("grid_spacing", RoadSnapSettings.MIN_GRID_SPACING, RoadSnapSettings.MAX_GRID_SPACING),
-        GUIDELINE_RANGE("guideline_range", RoadSnapSettings.MIN_GUIDELINE_RANGE, RoadSnapSettings.MAX_GUIDELINE_RANGE);
+        GUIDELINE_RANGE("guideline_range", RoadSnapSettings.MIN_GUIDELINE_RANGE, RoadSnapSettings.MAX_GUIDELINE_RANGE),
+        LAMP_SPACING("lamp_spacing", RoadDecorationSpacing.MIN_LAMPS, RoadDecorationSpacing.MAX_SPACING, true),
+        TREE_SPACING("tree_spacing", RoadDecorationSpacing.MIN_TREES, RoadDecorationSpacing.MAX_SPACING, true);
 
         private final String key;
         private final double minimum;
         private final double maximum;
+        private final boolean wholeBlocks;
 
         Distance(String key, double minimum, double maximum) {
+            this(key, minimum, maximum, false);
+        }
+
+        Distance(String key, double minimum, double maximum, boolean wholeBlocks) {
             this.key = key;
             this.minimum = minimum;
             this.maximum = maximum;
+            this.wholeBlocks = wholeBlocks;
         }
     }
 

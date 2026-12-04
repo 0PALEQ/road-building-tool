@@ -2,7 +2,8 @@ package com.cookiecraftmods.roadbuilder.network;
 
 import java.util.Objects;
 
-public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quaySide, boolean streetLamps) {
+public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quaySide, boolean streetLamps,
+        RoadDecorationSpacing decorationSpacing) {
     private static final int STREET_LAMPS_DISABLED = 0x40;
     public static final RoadStructureSettings LEGACY = legacy(false);
     public static final RoadStructureSettings BASIC = new RoadStructureSettings(Type.BASIC, false, QuaySide.NONE);
@@ -12,9 +13,14 @@ public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quay
         this(type, sunkenRoad, quaySide, true);
     }
 
+    public RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quaySide, boolean streetLamps) {
+        this(type, sunkenRoad, quaySide, streetLamps, RoadDecorationSpacing.DEFAULTS);
+    }
+
     public RoadStructureSettings {
         Objects.requireNonNull(type, "type");
         Objects.requireNonNull(quaySide, "quaySide");
+        Objects.requireNonNull(decorationSpacing, "decorationSpacing");
         if (type != Type.BASIC && type != Type.AUTOMATIC && quaySide != QuaySide.NONE) {
             throw new IllegalArgumentException("a quay wall requires a basic road");
         }
@@ -28,18 +34,22 @@ public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quay
     }
 
     public RoadStructureSettings withSunkenRoad(boolean enabled) {
-        return new RoadStructureSettings(type, enabled, quaySide, streetLamps);
+        return new RoadStructureSettings(type, enabled, quaySide, streetLamps, decorationSpacing);
     }
 
     public RoadStructureSettings withStreetLamps(boolean enabled) {
-        return new RoadStructureSettings(type, sunkenRoad, quaySide, enabled);
+        return withDecorations(enabled, decorationSpacing);
+    }
+
+    public RoadStructureSettings withDecorations(boolean lamps, RoadDecorationSpacing spacing) {
+        return new RoadStructureSettings(type, sunkenRoad, quaySide, lamps, spacing);
     }
 
     public RoadStructureSettings reversed() {
         return switch (quaySide) {
             case NONE -> this;
-            case LEFT -> new RoadStructureSettings(type, sunkenRoad, QuaySide.RIGHT, streetLamps);
-            case RIGHT -> new RoadStructureSettings(type, sunkenRoad, QuaySide.LEFT, streetLamps);
+            case LEFT -> new RoadStructureSettings(type, sunkenRoad, QuaySide.RIGHT, streetLamps, decorationSpacing);
+            case RIGHT -> new RoadStructureSettings(type, sunkenRoad, QuaySide.LEFT, streetLamps, decorationSpacing);
         };
     }
 
@@ -48,8 +58,8 @@ public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quay
             throw new IllegalArgumentException("expected an automatic request and a concrete road type");
         }
         return selected == Type.BASIC
-                ? new RoadStructureSettings(selected, sunkenRoad, quaySide, streetLamps)
-                : new RoadStructureSettings(selected, false, QuaySide.NONE, streetLamps);
+                ? new RoadStructureSettings(selected, sunkenRoad, quaySide, streetLamps, decorationSpacing)
+                : new RoadStructureSettings(selected, false, QuaySide.NONE, streetLamps, decorationSpacing);
     }
 
     public int serializedId() {

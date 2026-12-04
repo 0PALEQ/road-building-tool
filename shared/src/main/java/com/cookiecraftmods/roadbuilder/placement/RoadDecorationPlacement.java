@@ -67,6 +67,8 @@ final class RoadDecorationPlacement {
             return state.isAir() || replaceable.contains(position);
         }
         state = world.blockState(position);
-        return state.isAir() || (state.canBeReplaced() && state.getFluidState().isEmpty());
+        return state.isAir() || (state.canBeReplaced() && state.getFluidState().isEmpty()
+                && !(world instanceof MaterializationRebuildWorld materialized
+                && materialized.isRoadDecoration(position)));
     }
 }

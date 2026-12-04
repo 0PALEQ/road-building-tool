@@ -8,6 +8,8 @@ import com.cookiecraftmods.roadbuilder.preset.MedianTrees;
 import com.cookiecraftmods.roadbuilder.preset.RoadMaterialNoise;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceBand;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -18,23 +20,24 @@ import java.util.Map;
 import java.util.Set;
 
 final class MedianTreePlanner {
-    static final int SPACING = 20;
-
     private MedianTreePlanner() {}
 
     static List<RoadDecoration> plan(RoadDecorationPlacement placement, List<RoadSegment> segments) {
         List<RoadDecoration> trees = new ArrayList<>();
-        Map<RoadDecorationStations.Endpoint, RoadDecorationStations.Spacing> continuingBands = new HashMap<>();
+        Map<TreeRowEndpoint, RoadDecorationStations.Spacing> continuingBands = new HashMap<>();
         for (RoadSegment segment : segments) {
             boolean tunnel = segment.presetSnapshot().structure().type() == RoadStructureSettings.Type.TUNNEL;
+            int interval = segment.presetSnapshot().structure().decorationSpacing().trees();
             int column = 0;
             for (RoadSurfaceBand band : segment.presetSnapshot().surfaceBands()) {
                 if (hasTrees(band)) {
                     double center = (segment.presetSnapshot().surfaceBlockWidth() - band.width()) / 2.0 - column;
-                    var start = new RoadDecorationStations.Endpoint(segment.roadId(), segment.startNodeId(), center);
-                    var end = new RoadDecorationStations.Endpoint(segment.roadId(), segment.endNodeId(), center);
-                    var spacing = continuingBands.getOrDefault(start, new RoadDecorationStations.Spacing(SPACING, 0));
-                    continuingBands.put(end, RoadDecorationStations.visit(segment.referenceGeometry(), center, SPACING,
+                    var start = new TreeRowEndpoint(new RoadDecorationStations.Endpoint(
+                            segment.roadId(), segment.startNodeId(), center), interval);
+                    var end = new TreeRowEndpoint(new RoadDecorationStations.Endpoint(
+                            segment.roadId(), segment.endNodeId(), center), interval);
+                    var spacing = continuingBands.getOrDefault(start, new RoadDecorationStations.Spacing(interval, 0));
+                    continuingBands.put(end, RoadDecorationStations.visit(segment.referenceGeometry(), center, interval,
                             spacing, (sample, station) -> {
                                 if (!tunnel) {
                                     RoadDecoration tree = treeAt(placement, sample.position(), band, station);
@@ -52,6 +55,10 @@ final class MedianTreePlanner {
 
     static boolean hasTrees(RoadSurfaceBand band) {
         return band.medianTrees() != MedianTrees.OFF && band.width() >= MedianTrees.MINIMUM_WIDTH;
+    }
+
+    static boolean isTrunk(Block block) {
+        return block == Blocks.BIRCH_WOOD || block == Blocks.OAK_WOOD;
     }
 
     private static RoadDecoration treeAt(RoadDecorationPlacement placement, RoadPoint site,
@@ -85,4 +92,6 @@ final class MedianTreePlanner {
                 trunk.getX(), trunk.getY() + 1, trunk.getZ(), rotations.length)];
         return placement.place(ground, variants.get(variant), rotation, Set.of());
     }
+
+    private record TreeRowEndpoint(RoadDecorationStations.Endpoint endpoint, int interval) {}
 }

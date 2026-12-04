@@ -386,7 +386,8 @@ public final class RoadGraph {
         // A preset-only replacement from an older client preserves an explicit type.
         if (settings.type() == RoadStructureSettings.Type.LEGACY
                 && original.presetSnapshot().structure().type() != RoadStructureSettings.Type.LEGACY) {
-            settings = original.presetSnapshot().structure().withStreetLamps(settings.streetLamps());
+            settings = original.presetSnapshot().structure().withDecorations(
+                    settings.streetLamps(), settings.decorationSpacing());
         }
         RoadSegment replacement = RoadSegment.path(
                 original.id(),

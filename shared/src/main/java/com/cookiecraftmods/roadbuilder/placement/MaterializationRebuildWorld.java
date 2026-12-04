@@ -148,6 +148,10 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
         return roadDecorations != null && !roadDecorations.decorationAt(position).isEmpty();
     }
 
+    boolean isRoadTreeBase(BlockPos position) {
+        return roadDecorations != null && roadDecorations.isTreeBase(position);
+    }
+
     void collectRoadDecorationRemoval(BlockPos position, Set<BlockPos> removed) {
         if (roadDecorations != null && !removed.contains(position)) {
             roadDecorations.collectRemoval(position, removed);

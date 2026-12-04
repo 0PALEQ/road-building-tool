@@ -133,18 +133,9 @@ public final class RoadPresetBlockSelectorScreen extends RoadBuilderScreen {
         if (blockList == null) {
             return;
         }
-        ResourceLocation previous = blockList.selectedId();
-        if (previous == null) {
-            previous = preferredId;
-        }
-        List<BlockOption> matching = allOptions.stream()
-                .filter(option -> RoadPresetBlockSearch.matches(
-                        query,
-                        option.displayName().getString(),
-                        option.id()
-                ))
-                .toList();
-        blockList.setOptions(matching, previous);
+        List<BlockOption> matching = RoadPresetBlockSearch.rank(
+                allOptions, query, option -> option.displayName().getString(), BlockOption::id);
+        blockList.setOptions(matching, preferredId, !query.isBlank());
         if (selectButton != null) {
             selectButton.active = blockList.getSelected() != null;
         }
@@ -311,7 +302,8 @@ public final class RoadPresetBlockSelectorScreen extends RoadBuilderScreen {
 
         private void setOptions(
                 List<BlockOption> options,
-                ResourceLocation selectedId
+                ResourceLocation selectedId,
+                boolean selectBestMatch
         ) {
             List<BlockEntry> entries = options.stream()
                     .map(BlockEntry::new)
@@ -326,21 +318,17 @@ public final class RoadPresetBlockSelectorScreen extends RoadBuilderScreen {
                             .map(entry -> entry.option.id())
                             .toList(),
                     selectedId,
-                    selectedIdIsAvailable
+                    selectedIdIsAvailable,
+                    selectBestMatch
             );
             BlockEntry selected = selectionIndex < 0
                     ? null
                     : entries.get(selectionIndex);
             setSelected(selected);
             setScrollAmount(0.0);
-            if (selected != null && selected.option.id().equals(selectedId)) {
+            if (!selectBestMatch && selected != null && selected.option.id().equals(selectedId)) {
                 centerScrollOn(selected);
             }
-        }
-
-        private ResourceLocation selectedId() {
-            BlockEntry selected = getSelected();
-            return selected == null ? null : selected.option.id();
         }
 
         @Override

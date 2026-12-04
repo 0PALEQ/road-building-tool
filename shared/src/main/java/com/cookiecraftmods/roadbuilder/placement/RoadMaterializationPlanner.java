@@ -1,6 +1,7 @@
 package com.cookiecraftmods.roadbuilder.placement;
 
 import com.cookiecraftmods.roadbuilder.network.PreparedRoadNetworkMutation;
+import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
 import com.cookiecraftmods.roadbuilder.network.RoadSegment;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
@@ -311,10 +312,18 @@ public final class RoadMaterializationPlanner {
                     targets.putIfAbsent(position, new PlannedBlock(position,
                             Blocks.AIR.defaultBlockState())));
             Set<BlockPos> occupied = new HashSet<>(junctionPositions);
+            Set<BlockPos> treeBases = new HashSet<>();
             for (RoadDecoration decoration : decorations) {
                 if (occupied.contains(decoration.ground()) || decoration.blocks().stream()
                         .anyMatch(block -> occupied.contains(block.position()))) {
                     continue;
+                }
+                if (decoration.isTree()) {
+                    BlockPos base = decoration.ground().above();
+                    if (hasNearbyTree(base, treeBases, decorationRemoval)) {
+                        continue;
+                    }
+                    treeBases.add(base);
                 }
                 occupied.add(decoration.ground());
                 decoration.blocks().forEach(block -> {
@@ -326,6 +335,20 @@ public final class RoadMaterializationPlanner {
                 return new BlockPlanResult.Failure(BlockPlanFailureCode.BLOCK_LIMIT_EXCEEDED);
             }
             return new BlockPlanResult.Success(BlockPlacementPlan.create(plan.dimension(), targets.values()));
+        }
+
+        private boolean hasNearbyTree(BlockPos base, Set<BlockPos> treeBases, Set<BlockPos> removed) {
+            int minimum = RoadDecorationSpacing.MIN_TREES;
+            int radius = minimum - 1;
+            for (BlockPos neighbor : BlockPos.betweenClosed(
+                    base.offset(-radius, -radius, -radius), base.offset(radius, radius, radius))) {
+                if (base.distSqr(neighbor) < minimum * minimum
+                        && (treeBases.contains(neighbor)
+                        || (world != null && !removed.contains(neighbor) && world.isRoadTreeBase(neighbor)))) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 

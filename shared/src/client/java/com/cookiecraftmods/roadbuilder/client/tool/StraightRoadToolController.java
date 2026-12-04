@@ -1,5 +1,6 @@
 package com.cookiecraftmods.roadbuilder.client.tool;
 
+import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
 import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
 import com.cookiecraftmods.roadbuilder.client.RoadBuilderClient;
@@ -95,6 +96,7 @@ public final class StraightRoadToolController {
     private CursorTarget startTarget;
     private boolean sunkenRoad;
     private boolean streetLamps = true;
+    private RoadDecorationSpacing decorationSpacing = RoadDecorationSpacing.DEFAULTS;
     private RoadStructureSettings.Type structureType = RoadStructureSettings.Type.AUTOMATIC;
     private RoadStructureSettings.QuaySide quaySide = RoadStructureSettings.QuaySide.NONE;
     private boolean preserveReplacementType = true;
@@ -322,8 +324,9 @@ public final class StraightRoadToolController {
         );
     }
 
-    public void setStreetLamps(boolean enabled) {
+    public void setDecorations(boolean enabled, RoadDecorationSpacing spacing) {
         streetLamps = enabled;
+        decorationSpacing = spacing;
     }
 
     public void setSnapSettings(RoadSnapSettings settings) {
@@ -460,7 +463,7 @@ public final class StraightRoadToolController {
     private RoadStructureSettings selectedStructure() {
         boolean basic = allowsTerrainOptions();
         return new RoadStructureSettings(structureType, basic && sunkenRoad,
-                basic ? quaySide : RoadStructureSettings.QuaySide.NONE, streetLamps);
+                basic ? quaySide : RoadStructureSettings.QuaySide.NONE, streetLamps, decorationSpacing);
     }
 
     private void cycleStructureType() {
@@ -2574,7 +2577,7 @@ public final class StraightRoadToolController {
                         preset.id(),
                         preset.revision()
                 ).withStructure(preserveReplacementType
-                        ? hoveredRemovalSegment.presetSnapshot().structure().withStreetLamps(streetLamps)
+                        ? hoveredRemovalSegment.presetSnapshot().structure().withDecorations(streetLamps, decorationSpacing)
                         : selectedStructure()))) {
             showTransient(
                     client,

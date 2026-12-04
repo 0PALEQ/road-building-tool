@@ -1,10 +1,11 @@
 package com.cookiecraftmods.roadbuilder.networking;
 
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
+import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 
 import io.netty.buffer.Unpooled;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
@@ -29,7 +30,8 @@ class SegmentReplaceIntentC2SPacketTest {
             assertEquals(packet, new SegmentReplaceIntentC2SPacket(buffer));
             assertEquals(0, buffer.readableBytes());
 
-            var sunken = packet.withSunkenRoad(true);
+            var sunken = packet.withStructure(RoadStructureSettings.legacy(true)
+                    .withDecorations(true, new RoadDecorationSpacing(4096, 4096)));
             sunken.write(buffer);
             assertEquals(SegmentReplaceIntentC2SPacket.MAX_PAYLOAD_BYTES, buffer.readableBytes());
             assertEquals(sunken, new SegmentReplaceIntentC2SPacket(buffer));

@@ -2,6 +2,7 @@ package com.cookiecraftmods.roadbuilder.placement;
 
 import com.cookiecraftmods.roadbuilder.geometry.PathSample;
 import com.cookiecraftmods.roadbuilder.geometry.RoadVector;
+import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
 import com.cookiecraftmods.roadbuilder.network.RoadPresetSnapshot;
 import com.cookiecraftmods.roadbuilder.network.RoadSegment;
 import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
@@ -21,7 +22,6 @@ import java.util.Map;
 import java.util.Set;
 
 final class StreetLampPlanner {
-    private static final int SPACING = 15;
     private static final double STAGGERED_ROW_DISTANCE = 8 * Math.sqrt(2);
     private static final List<Rotation> ROTATIONS = List.of(
             Rotation.NONE, Rotation.CLOCKWISE_90, Rotation.CLOCKWISE_180, Rotation.COUNTERCLOCKWISE_90);
@@ -59,17 +59,18 @@ final class StreetLampPlanner {
 
     private void planRow(List<RoadDecoration> lamps, Map<RowEndpoint, RoadDecorationStations.Spacing> continuingRows,
             RoadSegment segment, LampRow row, boolean narrow, boolean interleavesTrees, boolean placeLamps) {
-        int interval = interleavesTrees ? MedianTreePlanner.SPACING : SPACING;
-        int first = interleavesTrees ? interval / 2 : interval;
+        var decorationSpacing = segment.presetSnapshot().structure().decorationSpacing();
+        int interval = decorationSpacing.lamps();
+        int first = interleavesTrees ? Math.min(interval, decorationSpacing.trees() / 2) : interval;
         if (narrow && row.side() == -1) {
             // Opposing arms need separate columns when the road is narrow.
-            first = interleavesTrees ? first + 3 : (interval + 1) / 2;
+            first = interleavesTrees ? first + Math.min(3, interval / 2) : (interval + 1) / 2;
         }
         double measuredOffset = interleavesTrees ? row.offset() : 0.0;
         var start = new RowEndpoint(new RoadDecorationStations.Endpoint(
-                segment.roadId(), segment.startNodeId(), row.offset()), interval);
+                segment.roadId(), segment.startNodeId(), row.offset()), decorationSpacing, interleavesTrees);
         var end = new RowEndpoint(new RoadDecorationStations.Endpoint(
-                segment.roadId(), segment.endNodeId(), row.offset()), interval);
+                segment.roadId(), segment.endNodeId(), row.offset()), decorationSpacing, interleavesTrees);
         var spacing = continuingRows.getOrDefault(start, new RoadDecorationStations.Spacing(first, 0));
         var type = segment.presetSnapshot().structure().type();
         continuingRows.put(end, RoadDecorationStations.visit(segment.referenceGeometry(), measuredOffset,
@@ -216,7 +217,8 @@ final class StreetLampPlanner {
         }
     }
 
-    private record RowEndpoint(RoadDecorationStations.Endpoint endpoint, int interval) {}
+    private record RowEndpoint(RoadDecorationStations.Endpoint endpoint, RoadDecorationSpacing spacing,
+            boolean interleavesTrees) {}
 
     static List<List<PlannedBlock>> lampTemplates() {
         return List.of(Templates.SINGLE, Templates.SINGLE_DIAGONAL, Templates.DOUBLE, Templates.DOUBLE_DIAGONAL);

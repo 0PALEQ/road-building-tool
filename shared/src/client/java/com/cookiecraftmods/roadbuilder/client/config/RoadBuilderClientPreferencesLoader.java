@@ -3,6 +3,7 @@ package com.cookiecraftmods.roadbuilder.client.config;
 import com.cookiecraftmods.roadbuilder.RoadBuilder;
 import com.cookiecraftmods.roadbuilder.client.tool.RoadSnapPriority;
 import com.cookiecraftmods.roadbuilder.config.JsonConfigIO;
+import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
 import com.google.gson.JsonObject;
 import net.fabricmc.loader.api.FabricLoader;
 
@@ -32,6 +33,7 @@ public final class RoadBuilderClientPreferencesLoader {
     );
     private static final Set<String> V3_KEYS = withKey(V2_KEYS, "guideline_range");
     private static final Set<String> V4_KEYS = withKey(V3_KEYS, "street_lamps");
+    private static final Set<String> V5_KEYS = withKey(withKey(V4_KEYS, "lamp_spacing"), "tree_spacing");
 
     private static Set<String> withKey(Set<String> keys, String key) {
         var extended = new java.util.HashSet<>(keys);
@@ -97,6 +99,7 @@ public final class RoadBuilderClientPreferencesLoader {
             case 2 -> V2_KEYS;
             case 3 -> V3_KEYS;
             case 4 -> V4_KEYS;
+            case 5 -> V5_KEYS;
             default -> throw new IllegalArgumentException("Unsupported client preference schema version " + schemaVersion);
         });
         return new RoadBuilderClientPreferences(
@@ -112,7 +115,9 @@ public final class RoadBuilderClientPreferencesLoader {
                 schemaVersion == 2
                         ? RoadBuilderClientPreferences.DEFAULTS.guidelineRange()
                         : number(root, "guideline_range"),
-                schemaVersion < 4 || bool(root, "street_lamps")
+                schemaVersion < 4 || bool(root, "street_lamps"),
+                schemaVersion < 5 ? RoadDecorationSpacing.DEFAULTS
+                        : new RoadDecorationSpacing(integer(root, "lamp_spacing"), integer(root, "tree_spacing"))
         );
     }
 
@@ -148,6 +153,8 @@ public final class RoadBuilderClientPreferencesLoader {
         );
         root.addProperty("guideline_range", preferences.guidelineRange());
         root.addProperty("street_lamps", preferences.streetLamps());
+        root.addProperty("lamp_spacing", preferences.decorationSpacing().lamps());
+        root.addProperty("tree_spacing", preferences.decorationSpacing().trees());
 
         JsonConfigIO.writeAtomic(path, FILE_NAME, root);
     }

@@ -20,7 +20,7 @@ public record SegmentReplaceIntentC2SPacket(
         RoadStructureSettings structure
 ) implements RoadPacket {
     public static final int CURRENT_PROTOCOL_VERSION = PacketValidation.PROTOCOL_VERSION;
-    public static final int MAX_PAYLOAD_BYTES = 257;
+    public static final int MAX_PAYLOAD_BYTES = 261;
     public static final RoadPacketType<SegmentReplaceIntentC2SPacket> TYPE =
             RoadPacketType.create(
                     MinecraftIds.id("roadbuilder", "segment_replace_intent_v2"),
@@ -98,7 +98,7 @@ public record SegmentReplaceIntentC2SPacket(
         PacketValidation.writeBoundedId(buffer, presetId);
         buffer.writeVarInt(expectedPresetRevision);
         if (!structure.equals(RoadStructureSettings.LEGACY)) {
-            buffer.writeByte(structure.serializedId());
+            RoadGraphPacketCodecs.writeStructureSettings(buffer, structure);
         }
     }
 
@@ -130,7 +130,7 @@ public record SegmentReplaceIntentC2SPacket(
                 buffer.readVarLong(),
                 PacketValidation.readBoundedId(buffer, "presetId"),
                 buffer.readVarInt(),
-                RoadStructureSettings.fromSerializedId(buffer.isReadable() ? buffer.readUnsignedByte() : 0)
+                buffer.isReadable() ? RoadGraphPacketCodecs.readStructureSettings(buffer) : RoadStructureSettings.LEGACY
         );
         PacketValidation.requireFullyRead(buffer, "segment replace intent");
         return result;

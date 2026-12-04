@@ -22,6 +22,7 @@ final class RoadDecorationLookup {
     private final Function<BlockPos, List<BlockChangeLayer>> layerHistory;
     private final Function<BlockPos, BlockState> visibleState;
     private final Set<BlockPos> checkedBases = new HashSet<>();
+    private final Set<BlockPos> treeBases = new HashSet<>();
     private final Map<BlockPos, List<PlannedBlock>> decorationsByPosition = new HashMap<>();
 
     RoadDecorationLookup(Function<BlockPos, BlockChangeLayer> retainedLayer,
@@ -70,12 +71,21 @@ final class RoadDecorationLookup {
         }
     }
 
+    boolean isTreeBase(BlockPos position) {
+        BlockChangeLayer layer = retainedLayer.apply(position);
+        return layer != null && MedianTreePlanner.isTrunk(layer.afterState().getBlock())
+                && !decorationAt(position.immutable()).isEmpty() && treeBases.contains(position);
+    }
+
     private void recordDecoration(BlockPos base, Block baseBlock) {
         for (List<PlannedBlock> template : Templates.INDEX.footprintsByBase().getOrDefault(baseBlock, List.of())) {
             // A neighboring road can already cover part of this decoration.
             // The complete footprint still exists in the ownership history.
             if (template.stream().allMatch(block ->
                     wasRecordedBlock(base.offset(block.position()), block.targetState().getBlock()))) {
+                if (MedianTreePlanner.isTrunk(baseBlock)) {
+                    treeBases.add(base);
+                }
                 List<PlannedBlock> decoration = template.stream().map(block ->
                         new PlannedBlock(base.offset(block.position()), block.targetState())).toList();
                 for (PlannedBlock block : decoration) {

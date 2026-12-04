@@ -206,7 +206,7 @@ public record RoadPathIntentC2SPacket(
             buffer.writeDouble(point.z());
         }
         buffer.writeDouble(parallelOffset);
-        buffer.writeByte(structure.serializedId());
+        RoadGraphPacketCodecs.writeStructureSettings(buffer, structure);
     }
 
     @Override
@@ -257,7 +257,7 @@ public record RoadPathIntentC2SPacket(
             points.add(point);
         }
         double offset = buffer.readDouble();
-        RoadStructureSettings structure = RoadStructureSettings.fromSerializedId(buffer.readUnsignedByte());
+        RoadStructureSettings structure = RoadGraphPacketCodecs.readStructureSettings(buffer);
         PacketValidation.requireFullyRead(buffer, "road path intent");
         return new WireFields(
                 protocol,

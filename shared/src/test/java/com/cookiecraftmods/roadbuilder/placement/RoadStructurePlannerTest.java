@@ -5,6 +5,7 @@ import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
 import com.cookiecraftmods.roadbuilder.geometry.ReferenceGeometry;
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.geometry.StraightGeometry;
+import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
 import com.cookiecraftmods.roadbuilder.network.RoadGraphSnapshot;
 import com.cookiecraftmods.roadbuilder.network.RoadId;
 import com.cookiecraftmods.roadbuilder.network.RoadLaneId;
@@ -273,8 +274,9 @@ class RoadStructurePlannerTest {
         for (MedianTrees trees : List.of(MedianTrees.OFF, MedianTrees.OAK)) {
             var median = new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 3,
                     grass, RoadMarkingPattern.CONTINUOUS, List.of(grass), List.of(), trees);
-            BlockPlacementPlan plan = lampRoad(List.of(pavement, median, pavement), geometry,
-                    RoadStructureSettings.BASIC, 64);
+            var structure = trees == MedianTrees.OFF ? RoadStructureSettings.BASIC
+                    : RoadStructureSettings.BASIC.withDecorations(true, new RoadDecorationSpacing(20, 20));
+            BlockPlacementPlan plan = lampRoad(List.of(pavement, median, pavement), geometry, structure, 64);
             var distances = trees == MedianTrees.OFF ? List.of(15, 30, 45, 60) : List.of(10, 30, 50);
             assertEquals(distances.stream().map(x -> new BlockPos(x, 65, 10))
                     .collect(java.util.stream.Collectors.toSet()), lampBases(plan));
@@ -302,6 +304,53 @@ class RoadStructurePlannerTest {
         assertEquals(Set.of(new BlockPos(15, 65, 10), new BlockPos(30, 65, 10),
                 new BlockPos(45, 65, 10), new BlockPos(60, 65, 10)), lampBases(elevated));
         assertTrue(medianTrunks(elevated).isEmpty());
+    }
+
+    @Test
+    void customLampAndTreeIntervalsSkipCollidingLamps() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var grass = MinecraftIds.id("minecraft", "grass_block");
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, asphalt);
+        var median = new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 3,
+                grass, RoadMarkingPattern.CONTINUOUS, List.of(grass), List.of(), MedianTrees.OAK);
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 64, 10.5), new RoadPoint(63.5, 64, 10.5));
+        var structure = RoadStructureSettings.BASIC.withDecorations(true, new RoadDecorationSpacing(12, 24));
+
+        var plan = lampRoad(List.of(pavement, median, pavement), geometry, structure, 64);
+
+        assertEquals(Set.of(new BlockPos(24, 65, 10), new BlockPos(48, 65, 10)), medianTrunks(plan));
+        assertEquals(Set.of(new BlockPos(12, 65, 10), new BlockPos(36, 65, 10), new BlockPos(60, 65, 10)),
+                lampBases(plan));
+    }
+
+    @Test
+    void nearbyTreesKeepTenBlocksOfClearanceAcrossRoadsAndConstructionJobs() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var grass = MinecraftIds.id("minecraft", "grass_block");
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 2, asphalt);
+        var median = new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 3,
+                grass, RoadMarkingPattern.CONTINUOUS, List.of(grass), List.of(), MedianTrees.BIRCH);
+        var bands = List.of(pavement, median, pavement);
+        var structure = RoadStructureSettings.BASIC.withDecorations(false, new RoadDecorationSpacing(15, 10));
+        var first = lampSegment(bands, new StraightGeometry(
+                new RoadPoint(0.5, 64, 10.5), new RoadPoint(31.5, 64, 10.5)), structure);
+        var next = lampSegment(bands, new StraightGeometry(
+                new RoadPoint(0.5, 64, 19.5), new RoadPoint(31.5, 64, 19.5)), structure);
+        var limits = new ConstructionLimits(512, 131072);
+        var planner = new RoadMaterializationPlanner();
+        var world = new MapWorld(64);
+        var ledger = new PlacementOwnershipLedger(Level.OVERWORLD);
+        var firstPlan = success(planner.plan(Level.OVERWORLD, List.of(first), world, ledger, limits));
+        var firstTrunks = medianTrunks(firstPlan);
+        assertTrue(firstTrunks.size() >= 2);
+
+        var together = success(planner.plan(Level.OVERWORLD, List.of(first, next), world, ledger, limits));
+        assertEquals(firstTrunks, medianTrunks(together));
+
+        assertInstanceOf(PlacementCommitResult.Success.class, new BlockPlanCommitter().commitOwned(
+                RoadMaterializationOwner.segment(first.id()), firstPlan, world, ledger));
+        var separately = success(planner.plan(Level.OVERWORLD, List.of(next), world, ledger, limits));
+        assertTrue(medianTrunks(separately).isEmpty());
     }
 
     private static void assertTreeRotation(BlockPlacementPlan plan) {
