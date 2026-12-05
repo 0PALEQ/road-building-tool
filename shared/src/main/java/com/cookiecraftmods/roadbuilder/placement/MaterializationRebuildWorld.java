@@ -7,6 +7,7 @@ import com.cookiecraftmods.roadbuilder.network.JunctionSolver;
 import com.cookiecraftmods.roadbuilder.network.RoadGraphSnapshot;
 import com.cookiecraftmods.roadbuilder.network.RoadLane;
 import com.cookiecraftmods.roadbuilder.network.RoadSegment;
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
@@ -39,6 +40,7 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
     private final RoadDecorationLookup roadDecorations;
     private final Map<RoadMaterializationOwner, Set<ResourceLocation>> surfaceSoils = new HashMap<>();
     private final Map<RoadMaterializationOwner, Optional<Set<BlockPos>>> surfaceFootprints = new HashMap<>();
+    private final Map<RoadMaterializationOwner, Map<Long, Integer>> solidBaseSurfaceHeights = new HashMap<>();
     private final Map<BlockPos, BlockState> restoredStates = new HashMap<>();
     private Map<Long, Integer> restorationHeights;
 
@@ -56,9 +58,17 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
     private MaterializationRebuildWorld(PlacementBlockWorld world,
             PlacementOwnershipLedger ledger, Collection<PlacementOperationId> removedIds,
             RoadGraphSnapshot network, boolean clearRoadDecorations) {
-        this.world = java.util.Objects.requireNonNull(world, "world");
         this.ledger = java.util.Objects.requireNonNull(ledger, "ledger");
-        this.removedIds = Set.copyOf(removedIds);
+        java.util.Objects.requireNonNull(world, "world");
+        if (world instanceof MaterializationRebuildWorld view && view.ledger == ledger) {
+            this.world = view.world;
+            Set<PlacementOperationId> allRemoved = new HashSet<>(view.removedIds);
+            allRemoved.addAll(removedIds);
+            this.removedIds = Set.copyOf(allRemoved);
+        } else {
+            this.world = world;
+            this.removedIds = Set.copyOf(removedIds);
+        }
         this.network = network;
         this.roadDecorations = clearRoadDecorations
                 ? new RoadDecorationLookup(this::retainedLayer, this::layerHistory, this::blockState)
@@ -124,15 +134,13 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
                 current, stack.top().afterState())) {
             return current;
         }
-        for (PlacementOperationId id : removedIds) {
-            if (stack.layer(id).isEmpty()) continue;
-            StackRemoval removal = stack.remove(id);
-            if (removal.updatedStack().isEmpty()) {
-                return removal.removedLayer().beforeState();
-            }
+        for (BlockChangeLayer layer : stack.layers()) {
+            if (!removedIds.contains(layer.operationId())) continue;
+            StackRemoval removal = stack.remove(layer.operationId());
+            if (removal.wasTop()) return removal.removedLayer().beforeState();
             stack = removal.updatedStack().orElseThrow();
         }
-        return stack.top().afterState();
+        return current;
     }
 
     public boolean isMaterializedRoadPosition(BlockPos position) {
@@ -176,6 +184,26 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
         var owner = layer == null ? null : materializationOwner(layer);
         return network != null && owner != null && surfaceFootprints.computeIfAbsent(owner, this::surfaceFootprint)
                 .map(footprint -> footprint.contains(position)).orElse(false);
+    }
+
+    boolean isSolidBaseFoundation(BlockPos position) {
+        if (network == null) return false;
+        var layer = retainedLayer(position);
+        var owner = layer == null ? null : materializationOwner(layer);
+        if (owner == null || owner.type() != RoadMaterializationOwner.Type.SEGMENT) return false;
+        var segment = network.segments().get(owner.segmentId());
+        if (segment == null || segment.presetSnapshot().structure().type() != RoadStructureSettings.Type.SOLID_BASE) {
+            return false;
+        }
+        Map<Long, Integer> surfaceHeights = solidBaseSurfaceHeights.computeIfAbsent(owner, key -> {
+            Map<Long, Integer> heights = new HashMap<>();
+            surfaceFootprints.computeIfAbsent(key, this::surfaceFootprint).ifPresent(positions ->
+                    positions.forEach(surface -> heights.merge(columnKey(surface.getX(), surface.getZ()),
+                            surface.getY(), Math::min)));
+            return heights;
+        });
+        return position.getY() < surfaceHeights.getOrDefault(
+                columnKey(position.getX(), position.getZ()), minimumBuildHeight());
     }
 
     private RoadMaterializationOwner materializationOwner(BlockChangeLayer layer) {

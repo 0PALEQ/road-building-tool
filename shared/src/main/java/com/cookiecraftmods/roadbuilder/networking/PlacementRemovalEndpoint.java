@@ -21,7 +21,7 @@ import com.cookiecraftmods.roadbuilder.placement.MaterialLayer;
 import com.cookiecraftmods.roadbuilder.placement.MaterializationPartition;
 import com.cookiecraftmods.roadbuilder.placement.PlacementCommitResult;
 import com.cookiecraftmods.roadbuilder.placement.PlannedBlock;
-import com.cookiecraftmods.roadbuilder.placement.PositionChangeStack;
+import com.cookiecraftmods.roadbuilder.placement.MaterializationRebuildWorld;
 import com.cookiecraftmods.roadbuilder.placement.RoadClearancePlanner;
 import com.cookiecraftmods.roadbuilder.placement.StraightRoadIntersectionMaterializer;
 import com.cookiecraftmods.roadbuilder.placement.ConstructionAuthorizer;
@@ -48,6 +48,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -303,13 +304,18 @@ public final class PlacementRemovalEndpoint {
             Optional<RoadBuilderConstructionJobSavedData> jobs
     ) {
         if (graphRemoval != null && graph != null) {
+            List<PlacementOperationId> cleanupOperations =
+                    orphanCleanupOperations(graph, graphRemoval, ledger, operationId);
             Map<RoadNodeId, BlockPlacementPlan> retainedPlans;
             try {
+                List<PlacementOperationId> removed = new ArrayList<>(cleanupOperations);
+                removed.add(operationId);
                 retainedPlans = retainedJunctionPlans(
                         graph,
                         graphRemoval,
                         world,
-                        ledger
+                        ledger,
+                        removed
                 );
             } catch (IllegalStateException invalidRebuild) {
                 RoadBuilder.LOGGER.warn(
@@ -319,13 +325,6 @@ public final class PlacementRemovalEndpoint {
                 );
                 retainedPlans = Map.of();
             }
-            List<PlacementOperationId> cleanupOperations =
-                    orphanCleanupOperations(
-                            graph,
-                            graphRemoval,
-                            ledger,
-                            operationId
-                    );
             if (jobs.isPresent()
                     && retainedPlans.isEmpty()
                     && cleanupOperations.isEmpty()) {
@@ -483,9 +482,9 @@ public final class PlacementRemovalEndpoint {
         var segmentSummary = ((PlacementRemovalPreviewResult.Success) segmentPreview)
                 .summary();
 
-        BlockPlacementPlan overlay;
+        RemovalOverlay rebuild;
         try {
-            overlay = finalStateOverlay(
+            rebuild = finalStateOverlay(
                     world,
                     ledger,
                     removedOperationIds,
@@ -507,6 +506,7 @@ public final class PlacementRemovalEndpoint {
                     graphRemoval
             );
         }
+        BlockPlacementPlan overlay = rebuild.plan();
         ConstructionValidationResult validation =
                 authorizer.validateExistingFootprint(
                         player,
@@ -549,7 +549,14 @@ public final class PlacementRemovalEndpoint {
                 : retainedPlans.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey())
                 .toList()) {
-            List<BlockPos> positions = entry.getValue().positions();
+            List<BlockPos> positions = entry.getValue().blocks().stream()
+                    .filter(block -> block.targetState().equals(rebuild.retainedTargets().get(block.position())))
+                    .filter(block -> ledger.stack(block.position()).flatMap(stack -> stack.layer(overlayId))
+                            .map(layer -> BlockTransitionStateMatcher.matchesUpdateDrivenTarget(
+                                    layer.afterState(), block.targetState())).orElse(false))
+                    .map(PlannedBlock::position)
+                    .toList();
+            if (positions.isEmpty()) continue;
             partitions.add(new MaterializationPartition(
                     partitionIndex++ == 0
                             ? overlayId
@@ -630,7 +637,7 @@ public final class PlacementRemovalEndpoint {
         );
     }
 
-    private BlockPlacementPlan finalStateOverlay(
+    private RemovalOverlay finalStateOverlay(
             ServerLevelPlacementBlockWorld world,
             PlacementOwnershipLedger ledger,
             Collection<PlacementOperationId> removedOperationIds,
@@ -644,28 +651,12 @@ public final class PlacementRemovalEndpoint {
         }
         newNodePlans.forEach(plan -> positions.addAll(plan.positions()));
 
+        var restoredWorld = new MaterializationRebuildWorld(world, ledger, removedOperationIds);
         Map<BlockPos, BlockState> targets = new LinkedHashMap<>();
         for (BlockPos position : positions) {
-            BlockState current = world.blockState(position);
-            BlockState expected = ledger.expectedVisibleState(position)
-                    .orElse(current);
-            if (!BlockTransitionStateMatcher.matchesUpdateDrivenTarget(
-                    current,
-                    expected
-            )) {
-                targets.put(position, current);
-                continue;
-            }
-            targets.put(
-                    position,
-                    stateAfterRemoving(
-                            ledger,
-                            position,
-                            removedOperationIds,
-                            current
-                    )
-            );
+            targets.put(position, restoredWorld.blockState(position));
         }
+        Map<BlockPos, BlockState> retainedTargets = new HashMap<>();
         for (BlockPlacementPlan nodePlan : newNodePlans) {
             for (PlannedBlock block : nodePlan.blocks()) {
                 BlockState current = world.blockState(block.position());
@@ -677,58 +668,27 @@ public final class PlacementRemovalEndpoint {
                         expected
                 )) {
                     targets.put(block.position(), block.targetState());
+                    retainedTargets.put(block.position(), block.targetState());
                 }
             }
         }
-        return BlockPlacementPlan.create(
-                world.dimension(),
-                targets.entrySet().stream()
-                        .map(entry -> new PlannedBlock(
-                                entry.getKey(),
-                                entry.getValue()
-                        ))
-                        .toList()
-        );
+        var plan = BlockPlacementPlan.create(world.dimension(), targets.entrySet().stream()
+                .map(entry -> new PlannedBlock(entry.getKey(), entry.getValue())).toList());
+        return new RemovalOverlay(plan, retainedTargets);
     }
 
-    private static BlockState stateAfterRemoving(
-            PlacementOwnershipLedger ledger,
-            BlockPos position,
-            Collection<PlacementOperationId> operationIds,
-            BlockState fallback
-    ) {
-        PositionChangeStack stack = ledger.stack(position).orElse(null);
-        if (stack == null) {
-            return fallback;
-        }
-        BlockState result = stack.top().afterState();
-        for (PlacementOperationId operationId : operationIds) {
-            if (stack.layer(operationId).isEmpty()) {
-                continue;
-            }
-            var removal = stack.remove(operationId);
-            if (removal.updatedStack().isPresent()) {
-                stack = removal.updatedStack().orElseThrow();
-                result = stack.top().afterState();
-            } else {
-                result = removal.removedLayer().beforeState();
-                break;
-            }
-        }
-        return result;
-    }
+    private record RemovalOverlay(BlockPlacementPlan plan, Map<BlockPos, BlockState> retainedTargets) {}
 
     private Map<RoadNodeId, BlockPlacementPlan> retainedJunctionPlans(
             RoadGraph graph,
             PreparedSegmentRemoval graphRemoval,
             ServerLevelPlacementBlockWorld world,
-            PlacementOwnershipLedger ledger
+            PlacementOwnershipLedger ledger,
+            List<PlacementOperationId> removedOperations
     ) {
         RoadSegment removed = graph.segment(graphRemoval.segmentId())
                 .orElseThrow();
         var snapshot = graph.snapshot();
-        var planningWorld = new com.cookiecraftmods.roadbuilder.placement.MaterializationRebuildWorld(
-                world, ledger, List.of(), snapshot);
         RoadGraph remainingGraph = RoadGraph.restore(
                 snapshot.dimension(), snapshot.revision(), snapshot.roads().values(),
                 snapshot.nodes().values(), snapshot.segments().values(),
@@ -752,6 +712,12 @@ public final class PlacementRemovalEndpoint {
                 affectedNodes.add(survivor.endNodeId());
             }
         }
+        Set<PlacementOperationId> replaced = new HashSet<>(removedOperations);
+        for (RoadNodeId nodeId : affectedNodes) {
+            ledger.operation(RoadMaterializationOwner.node(nodeId))
+                    .map(PlacementOperation::id).ifPresent(replaced::add);
+        }
+        var planningWorld = MaterializationRebuildWorld.forRoadConstruction(world, ledger, replaced, snapshot);
         LinkedHashMap<RoadNodeId, BlockPlacementPlan> plans = new LinkedHashMap<>();
         for (RoadNodeId nodeId : affectedNodes) {
             List<RoadSegment> remaining = remainingSnapshot.segments().values()

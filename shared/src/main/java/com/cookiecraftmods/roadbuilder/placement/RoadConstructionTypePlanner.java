@@ -128,7 +128,7 @@ public final class RoadConstructionTypePlanner {
             BlockPos surface = BlockPos.containing(point.x(), point.y() + 0.5, point.z());
             var ground = RoadStructurePlanner.groundBelow(surface, world, existingRoad, groundCache);
             int gap = surface.getY() - ground.position().getY();
-            if (ground.fluidEncountered() || gap > 1 && (!ground.solid() || existingRoad.test(ground.position()))) {
+            if (ground.fluidEncountered() || gap > 1 && (!ground.solid() || ground.roadSurface())) {
                 return new Section(Type.VIADUCT, true);
             }
             if (gap > RoadStructurePlanner.MAXIMUM_TERRAIN_FILL_HEIGHT) {

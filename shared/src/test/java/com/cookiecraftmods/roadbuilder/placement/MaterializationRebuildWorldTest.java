@@ -63,6 +63,27 @@ class MaterializationRebuildWorldTest {
     }
 
     @Test
+    void nestedRebuildsRestoreTerrainWithoutProtectingItAsAnOlderRoadLayer() {
+        var position = new BlockPos(887, 84, 1305);
+        var oldRoad = PlacementOperationId.create();
+        var clearing = PlacementOperationId.create();
+        var air = Blocks.AIR.defaultBlockState();
+        var slab = Blocks.SMOOTH_STONE_SLAB.defaultBlockState();
+        var foliage = Blocks.SPRUCE_LEAVES.defaultBlockState();
+        var ledger = PlacementOwnershipLedger.restore(Level.OVERWORLD, Map.of(position,
+                PositionChangeStack.of(new BlockChangeLayer(oldRoad, air, slab))
+                        .push(new BlockChangeLayer(clearing, foliage, air))), () -> {});
+        var base = new MaterializationRebuildWorld(world(air), ledger, List.of(clearing));
+        var nested = new MaterializationRebuildWorld(base, ledger, List.of(oldRoad));
+
+        assertEquals(foliage, base.blockState(position));
+        assertFalse(base.isMaterializedRoadPosition(position));
+        assertEquals(foliage, nested.blockState(position));
+        assertFalse(nested.isMaterializedRoadPosition(position));
+        assertEquals(2, ledger.stack(position).orElseThrow().layers().size());
+    }
+
+    @Test
     void excavationHistoryDoesNotProtectTerrainAsARoad() {
         var pos = new BlockPos(9099, 86, 9229);
         var operation = PlacementOperationId.create();

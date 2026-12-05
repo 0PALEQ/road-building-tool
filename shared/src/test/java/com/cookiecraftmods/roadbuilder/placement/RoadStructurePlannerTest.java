@@ -29,6 +29,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.block.CrossCollisionBlock;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
@@ -469,6 +471,44 @@ class RoadStructurePlannerTest {
             assertBlock(plan, new BlockPos(14, 65, 4), Blocks.IRON_BARS);
             assertBlock(plan, new BlockPos(16, 65, 16), Blocks.IRON_BARS);
         }
+    }
+
+    @Test
+    void lampsUseInsetPresetRailingsOnElevatedRoads() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var shoulder = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 1, asphalt);
+        var railing = new RoadSurfaceBand(RoadSurfaceRole.RAILING, 1, MinecraftIds.id("minecraft", "smooth_stone"));
+        var lanes = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 15, asphalt);
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 64, 10.5), new RoadPoint(35.5, 64, 10.5));
+        var structure = new RoadStructureSettings(RoadStructureSettings.Type.SOLID_BASE, false,
+                RoadStructureSettings.QuaySide.NONE);
+
+        var plan = lampRoad(List.of(shoulder, railing, lanes, railing, shoulder), geometry, structure, 50);
+
+        assertEquals(Set.of(new BlockPos(15, 65, 2), new BlockPos(30, 65, 2),
+                new BlockPos(15, 65, 18), new BlockPos(30, 65, 18)), lampBases(plan));
+        assertBlock(plan, new BlockPos(14, 65, 2), Blocks.IRON_BARS);
+        assertBlock(plan, new BlockPos(16, 65, 18), Blocks.IRON_BARS);
+    }
+
+    @Test
+    void lampsUseTheRoadEdgeWhenTheRoadFillsTheShelf() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 11, asphalt);
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 64, 10.5), new RoadPoint(35.5, 64, 10.5));
+        var world = new MapWorld(50);
+        for (int x = 0; x <= 35; x++) {
+            for (int z = 5; z <= 15; z++) {
+                world.states.put(new BlockPos(x, 63, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+
+        var plan = success(new RoadMaterializationPlanner().plan(Level.OVERWORLD,
+                List.of(lampSegment(List.of(pavement), geometry, RoadStructureSettings.BASIC)),
+                world, position -> false, new ConstructionLimits(512, 131072)));
+
+        assertEquals(Set.of(new BlockPos(15, 65, 5), new BlockPos(30, 65, 5),
+                new BlockPos(15, 65, 15), new BlockPos(30, 65, 15)), lampBases(plan));
     }
 
     @Test
@@ -1143,6 +1183,49 @@ class RoadStructurePlannerTest {
     }
 
     @Test
+    void embankmentMeetsTheGroundWhereTheTerrainDropsBesideTheRoad() {
+        var world = new MapWorld(50);
+        for (int x = 0; x < 12; x++) {
+            for (int z = 0; z < 3; z++) {
+                world.states.put(new BlockPos(x, 62, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        var plan = success(new RoadStructurePlanner().addStructures(surface(64, 3, 12), world, 20_000));
+
+        assertBlock(plan, new BlockPos(5, 63, -1), Blocks.GRASS_BLOCK);
+        for (int y = 51; y <= 62; y++) {
+            assertBlock(plan, new BlockPos(5, y, -1), Blocks.DIRT);
+        }
+        assertFalse(plan.positions().contains(new BlockPos(5, 50, -1)));
+    }
+
+    @Test
+    void sunkenConnectionCanOpenARailingOneBlockAboveItsFloor() {
+        var floor = new BlockPos(1116, 82, 858);
+        var world = new MapWorld(81);
+        world.states.put(floor.above(), Blocks.SMOOTH_STONE_SLAB.defaultBlockState()
+                .setValue(SlabBlock.TYPE, SlabType.DOUBLE));
+        world.states.put(floor.above(2), Blocks.IRON_BARS.defaultBlockState());
+        world.states.put(floor.above(3), Blocks.IRON_TRAPDOOR.defaultBlockState());
+        var geometry = new StraightGeometry(new RoadPoint(1110.5, 82, 858.5), new RoadPoint(1122.5, 82, 858.5));
+        var span = new RoadStructurePlanner.StructureSpan(geometry, 1, List.of(),
+                RoadStructureSettings.BASIC.withSunkenRoad(true), null);
+        var surface = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(floor, Blocks.GRAY_CONCRETE.defaultBlockState())));
+        var planner = new RoadStructurePlanner();
+
+        var plan = success(planner.addStructures(surface, world, List.of(span), world.states::containsKey, 2000));
+        for (int height = 1; height <= 3; height++) {
+            assertBlock(plan, floor.above(height), Blocks.AIR);
+        }
+
+        world.states.remove(floor.above(2));
+        world.states.remove(floor.above(3));
+        assertEquals(new BlockPlanResult.Failure(BlockPlanFailureCode.EXCAVATION_OBSTRUCTED),
+                planner.addStructures(surface, world, List.of(span), world.states::containsKey, 2000));
+    }
+
+    @Test
     void waterForcesADeckAndPillarsReachIntoTheSeabed() {
         MapWorld world = new MapWorld(55);
         for (int x = -2; x <= 26; x++) {
@@ -1692,6 +1775,37 @@ class RoadStructurePlannerTest {
                 }
             }
         }
+    }
+
+    @Test
+    void aSolidBaseSupportsTheApproachWithoutBecomingALowerRoad() {
+        var floor = new BlockPos(999, 87, 906);
+        var fill = floor.below(3);
+        var pavement = Blocks.GRAY_CONCRETE.defaultBlockState();
+        var world = new MapWorld(83);
+        world.states.put(fill, pavement);
+        var material = MinecraftIds.id("minecraft", "gray_concrete");
+        var geometry = new StraightGeometry(new RoadPoint(993.5, 87, 906.5),
+                new RoadPoint(1004.5, 87, 906.5));
+        var segment = lampSegment(List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, material)),
+                geometry, new RoadStructureSettings(RoadStructureSettings.Type.SOLID_BASE, false,
+                        RoadStructureSettings.QuaySide.NONE));
+        var graph = new RoadGraphSnapshot(Level.OVERWORLD, 1, Map.of(), Map.of(),
+                Map.of(segment.id(), segment), Map.of(), Map.of());
+        var operation = PlacementOperationId.create();
+        var ledger = PlacementOwnershipLedger.restore(Level.OVERWORLD, Map.of(fill,
+                PositionChangeStack.of(new BlockChangeLayer(operation, Blocks.AIR.defaultBlockState(), pavement))),
+                Map.of(operation, RoadMaterializationOwner.segment(segment.id())), () -> {});
+        var view = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), graph);
+        var surface = BlockPlacementPlan.create(Level.OVERWORLD, List.of(new PlannedBlock(floor, pavement)));
+        var span = new RoadStructurePlanner.StructureSpan(
+                geometry, 3, List.of(), RoadStructureSettings.BASIC, null);
+
+        assertTrue(view.isMaterializedRoadPosition(fill));
+        var plan = success(new RoadStructurePlanner().addStructures(surface, view, List.of(span),
+                view::isMaterializedRoadPosition, 1000));
+        assertBlock(plan, floor, Blocks.GRAY_CONCRETE);
+        assertFalse(plan.positions().contains(fill));
     }
 
     @Test

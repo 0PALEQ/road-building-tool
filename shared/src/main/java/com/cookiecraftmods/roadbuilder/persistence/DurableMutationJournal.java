@@ -8,6 +8,7 @@ import net.minecraft.world.level.storage.LevelResource;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -45,23 +46,32 @@ public final class DurableMutationJournal {
             )) {
                 channel.force(true);
             }
-            try {
-                Files.move(
-                        temporary,
-                        target,
-                        StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING
-                );
-            } catch (AtomicMoveNotSupportedException unsupported) {
-                Files.move(
-                        temporary,
-                        target,
-                        StandardCopyOption.REPLACE_EXISTING
-                );
-            }
+            replaceCheckpoint(temporary, target);
             forceDirectory(target.getParent());
         } finally {
             Files.deleteIfExists(temporary);
+        }
+    }
+
+    private static void replaceCheckpoint(Path temporary, Path target) throws IOException {
+        for (int attempt = 0; ; attempt++) {
+            try {
+                try {
+                    Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException unsupported) {
+                    Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+                return;
+            } catch (AccessDeniedException denied) {
+                // Windows can briefly deny a rename while another process has the checkpoint open.
+                if (attempt == 3) throw denied;
+                try {
+                    Thread.sleep(5L << attempt);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Interrupted while replacing the construction journal", interrupted);
+                }
+            }
         }
     }
 

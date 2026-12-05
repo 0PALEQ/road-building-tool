@@ -221,10 +221,7 @@ public final class PlacementOwnershipLedger {
     }
 
     static boolean protectsVisibleRoad(BlockState expected, BlockState visible) {
-        boolean soil = visible.is(net.minecraft.world.level.block.Blocks.DIRT)
-                || visible.is(net.minecraft.tags.BlockTags.DIRT);
-        return !soil
-                || BlockTransitionStateMatcher.matchesUpdateDrivenTarget(visible, expected);
+        return BlockTransitionStateMatcher.matchesUpdateDrivenTarget(visible, expected);
     }
 
     public void publishNetworkRepartitions(List<OperationMaterializationRepartition> repartitions) {

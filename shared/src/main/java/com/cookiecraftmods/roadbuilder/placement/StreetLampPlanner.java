@@ -90,8 +90,19 @@ final class StreetLampPlanner {
         LampRow left = null;
         LampRow preferred = null;
         boolean seenPavement = false;
+        int leftRailingInset = 0;
+        int rightRailingInset = 0;
         int column = 0;
         for (RoadSurfaceBand band : preset.surfaceBands()) {
+            if (band.role() == RoadSurfaceRole.RAILING) {
+                if (leftRailingInset == 0 && column <= RoadStructurePlanner.MAXIMUM_PRESET_RAILING_EDGE_DISTANCE) {
+                    leftRailingInset = column + 1;
+                }
+                int remaining = preset.surfaceBlockWidth() - column - band.width();
+                if (remaining <= RoadStructurePlanner.MAXIMUM_PRESET_RAILING_EDGE_DISTANCE) {
+                    rightRailingInset = remaining + 1;
+                }
+            }
             if (band.role() == RoadSurfaceRole.PAVEMENT) {
                 if (!seenPavement) {
                     left = preferred;
@@ -115,8 +126,9 @@ final class StreetLampPlanner {
         }
         double outside = (preset.surfaceBlockWidth() + 1) / 2.0;
         return List.of(
-                left == null ? new LampRow(outside, null, 1) : new LampRow(left.offset(), left.band(), 1),
-                preferred == null ? new LampRow(-outside, null, -1)
+                left == null ? new LampRow(outside, null, 1, leftRailingInset)
+                        : new LampRow(left.offset(), left.band(), 1),
+                preferred == null ? new LampRow(-outside, null, -1, rightRailingInset)
                         : new LampRow(preferred.offset(), preferred.band(), -1));
     }
 
@@ -142,9 +154,19 @@ final class StreetLampPlanner {
             return medianLamp(site, row, type, template, rotation);
         }
 
+        RoadVector outward = left.scale(row.side());
+        double presetRailingInset = row.presetRailingInset();
+        if (presetRailingInset > 0) {
+            BlockPos column = RoadDecorationPlacement.approximateGround(
+                    site.position().add(outward.scale(-presetRailingInset)));
+            RoadDecoration lamp = railingLamp(nearbyGround(column), template, rotation);
+            if (lamp != null) {
+                return lamp;
+            }
+        }
+
         // The outside of a diagonal raster can extend past the ideal edge.
         // Try the first adjoining column with terrain or a planned railing.
-        RoadVector outward = left.scale(row.side());
         BlockPos previous = null;
         for (double distance = 0.0; distance <= 1.5; distance += 0.5) {
             BlockPos column = RoadDecorationPlacement.approximateGround(site.position().add(outward.scale(distance)));
@@ -152,7 +174,15 @@ final class StreetLampPlanner {
                 continue;
             }
             previous = column;
-            RoadDecoration lamp = roadsideLamp(column, template, rotation);
+            RoadDecoration lamp = roadsideLamp(column, template, rotation, false);
+            if (lamp != null) {
+                return lamp;
+            }
+        }
+        // A road can occupy the full shelf or deck. Use its outermost supported surface.
+        for (double inset = 0.5; inset <= 1.5; inset += 0.5) {
+            BlockPos column = RoadDecorationPlacement.approximateGround(site.position().add(outward.scale(-inset)));
+            RoadDecoration lamp = roadsideLamp(column, template, rotation, true);
             if (lamp != null) {
                 return lamp;
             }
@@ -180,23 +210,39 @@ final class StreetLampPlanner {
         return null;
     }
 
-    private RoadDecoration roadsideLamp(BlockPos column, List<PlannedBlock> template, Rotation rotation) {
-        List<BlockPos> nearby = List.of(column, column.above(), column.below(), column.above(2), column.below(2));
+    private RoadDecoration roadsideLamp(BlockPos column, List<PlannedBlock> template, Rotation rotation,
+            boolean roadSurface) {
+        List<BlockPos> nearby = nearbyGround(column);
+        RoadDecoration onRailing = railingLamp(nearby, template, rotation);
+        if (onRailing != null) {
+            return onRailing;
+        }
+        if (!roadSurface && nearby.stream().anyMatch(placement::isSurface)) {
+            return null;
+        }
+        for (BlockPos ground : nearby) {
+            if (roadSurface == placement.isSurface(ground) && canSupportLamp(ground)) {
+                RoadDecoration lamp = placement.place(ground, template, rotation, Set.of());
+                if (lamp != null) {
+                    return lamp;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static List<BlockPos> nearbyGround(BlockPos column) {
+        return List.of(column, column.above(), column.below(), column.above(2), column.below(2));
+    }
+
+    private RoadDecoration railingLamp(List<BlockPos> nearby, List<PlannedBlock> template, Rotation rotation) {
         for (BlockPos ground : nearby) {
             BlockPos railing = ground.above();
             BlockPos cap = railing.above();
             if (canSupportLamp(ground) && structures.isBarrier(placement.plannedState(railing))) {
                 Set<BlockPos> replaceable = structures.isBarrierCap(placement.plannedState(cap))
                         ? Set.of(railing, cap) : Set.of(railing);
-                return placement.place(ground, template, rotation, replaceable);
-            }
-        }
-        if (nearby.stream().anyMatch(placement::isSurface)) {
-            return null;
-        }
-        for (BlockPos ground : nearby) {
-            if (canSupportLamp(ground)) {
-                RoadDecoration lamp = placement.place(ground, template, rotation, Set.of());
+                RoadDecoration lamp = placement.place(ground, template, rotation, replaceable);
                 if (lamp != null) {
                     return lamp;
                 }
@@ -211,7 +257,10 @@ final class StreetLampPlanner {
                 && state.isFaceSturdy(EmptyBlockGetter.INSTANCE, ground, Direction.UP);
     }
 
-    private record LampRow(double offset, RoadSurfaceBand band, int side) {
+    private record LampRow(double offset, RoadSurfaceBand band, int side, double presetRailingInset) {
+        LampRow(double offset, RoadSurfaceBand band, int side) {
+            this(offset, band, side, 0);
+        }
         double mountOffset() {
             return band == null ? offset : offset + side * (band.width() - 1) / 2.0;
         }

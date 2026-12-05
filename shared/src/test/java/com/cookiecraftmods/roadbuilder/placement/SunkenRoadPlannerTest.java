@@ -42,8 +42,10 @@ class SunkenRoadPlannerTest {
         assertEquals(Blocks.GRAY_CONCRETE.defaultBlockState(), states.get(position));
         assertTrue(states.get(position.above(16)).isAir());
         assertTrue(states.get(new BlockPos(1, 66, 0)).isAir());
-        assertFalse(states.containsKey(new BlockPos(1, 65, 0)));
-        assertFalse(states.containsKey(new BlockPos(16, 80, 0)));
+        assertTrue(states.get(new BlockPos(1, 65, 0)).isAir());
+        assertFalse(states.containsKey(new BlockPos(1, 64, 0)));
+        assertFalse(states.containsKey(new BlockPos(2, 65, 0)));
+        assertFalse(states.containsKey(new BlockPos(17, 80, 0)));
     }
 
     @Test void respectsBudgetAndRejectsProtectedRoadsAndFluids() {

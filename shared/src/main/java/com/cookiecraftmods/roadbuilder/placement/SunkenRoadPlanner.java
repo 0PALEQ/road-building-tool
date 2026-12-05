@@ -60,9 +60,12 @@ public final class SunkenRoadPlanner {
         Map<BlockPos, PlannedBlock> targets = new LinkedHashMap<>();
         structures.blocks().forEach(block -> targets.put(block.position(), block));
         Map<Column, Integer> floors = new HashMap<>();
+        Map<Column, Integer> streetLevels = new HashMap<>();
         ArrayDeque<BlockPos> pending = new ArrayDeque<>();
-        surfaces.forEach(position -> offer(position, floors, pending));
-        Set<Column> roadColumns = Set.copyOf(floors.keySet());
+        for (BlockPos position : surfaces) {
+            offer(position, floors, pending);
+            streetLevels.merge(Column.of(position), position.getY(), Math::max);
+        }
         Set<Column> retainedColumns = new HashSet<>();
         retainingWalls.forEach(position -> retainedColumns.add(Column.of(position)));
         List<BlockPos> excavation = new ArrayList<>();
@@ -76,7 +79,8 @@ public final class SunkenRoadPlanner {
             boolean cutTerrain = false;
             boolean blockedSlope = false;
             boolean coveredRoad = false;
-            boolean roadColumn = roadColumns.contains(column);
+            Integer streetLevel = streetLevels.get(column);
+            boolean roadColumn = streetLevel != null;
             int floorY = floor.getY();
             int highest = world.highestBlockY(floor.getX(), floor.getZ());
             int wallTop = floorY;
@@ -109,6 +113,12 @@ public final class SunkenRoadPlanner {
                 // keep or clear, including slab companions above the new floor.
                 // Protect other roads without rejecting those explicit changes.
                 boolean protectedRoad = planned == null && y > wallTop && existingRoad.test(position);
+                if (protectedRoad && roadColumn && RoadStructurePlanner.isVegetation(state)
+                        && world instanceof MaterializationRebuildWorld materialized
+                        && !materialized.isMaterializedRoadPosition(position)) {
+                    // A proposed approach can reserve a column still occupied by the original vegetation.
+                    protectedRoad = false;
+                }
                 boolean blockEntity = world.hasBlockEntity(position);
                 boolean fluid = !state.getFluidState().isEmpty();
                 if (protectedRoad || blockEntity || fluid) {
@@ -147,8 +157,10 @@ public final class SunkenRoadPlanner {
             }
             if (!cutTerrain || coveredRoad) continue;
             for (int[] direction : DIRECTIONS) {
-                BlockPos next = floor.offset(direction[0], 1, direction[1]);
-                if (roadColumns.contains(Column.of(next)) || retainedColumns.contains(Column.of(next))
+                // Leave one block of level ground before the cut starts stepping up.
+                int nextY = roadColumn ? streetLevel : floorY + 1;
+                BlockPos next = new BlockPos(floor.getX() + direction[0], nextY, floor.getZ() + direction[1]);
+                if (streetLevels.containsKey(Column.of(next)) || retainedColumns.contains(Column.of(next))
                         || existingRoad.test(next)
                         || world.hasBlockEntity(next)) continue;
                 offer(next, floors, pending);

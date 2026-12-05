@@ -44,7 +44,7 @@ public final class RoadStructurePlanner {
     private static final int MINIMUM_EXPOSED_HEIGHT = 2;
     private static final int MINIMUM_RETAINING_HEIGHT = 5;
     private static final int AT_GRADE_ROAD_GAP = 1;
-    private static final int MAXIMUM_PRESET_RAILING_EDGE_DISTANCE = 2;
+    static final int MAXIMUM_PRESET_RAILING_EDGE_DISTANCE = 2;
     private static final int[][] CARDINAL_DIRECTIONS = {
             {1, 0}, {-1, 0}, {0, 1}, {0, -1}
     };
@@ -157,14 +157,12 @@ public final class RoadStructurePlanner {
             int verticalGap = position.getY() - ground.position().getY();
             boolean edge = isEdge(position, footprint);
             boolean sideEdge = isSideEdge(position, footprint, spans);
-            boolean roadBelow = ground.solid()
-                    && verticalGap > AT_GRADE_ROAD_GAP
-                    && existingRoadPosition.test(ground.position());
+            boolean roadBelow = ground.roadSurface() && verticalGap > AT_GRADE_ROAD_GAP;
             boolean besideLowerRoad = false;
             for (int[] direction : CARDINAL_DIRECTIONS) {
                 Ground adjacent = groundBelow(position.offset(direction[0], 0, direction[1]),
                         world, existingRoadPosition, groundCache);
-                if (existingRoadPosition.test(adjacent.position())
+                if (adjacent.roadSurface()
                         && position.getY() - adjacent.position().getY() > AT_GRADE_ROAD_GAP) {
                     besideLowerRoad = true;
                 }
@@ -400,6 +398,10 @@ public final class RoadStructurePlanner {
             }
         }
         basicCutWalls.removeIf(position -> !cutWalls.getOrDefault(position, false));
+        if (!clearRaisedRailings(targets, surfacePositions, roadSurfacePositions, sunkenSurfaces,
+                world, existingRoadPosition, maximumAffectedBlocks)) {
+            return failure();
+        }
         return new SunkenRoadPlanner().excavate(BlockPlacementPlan.create(
                 surfacePlan.dimension(), targets.values()), sunkenSurfaces, basicCutWalls,
                 world, existingRoadPosition, maximumAffectedBlocks);
@@ -407,6 +409,35 @@ public final class RoadStructurePlanner {
 
     boolean isBarrier(BlockState state) {
         return state != null && state.is(materials.barrier().getBlock());
+    }
+
+    private boolean clearRaisedRailings(Map<BlockPos, PlannedBlock> targets, Set<BlockPos> surfacePositions,
+            Set<BlockPos> roadSurfacePositions, Set<BlockPos> cutSurfaces, PlacementBlockWorld world,
+            Predicate<BlockPos> existingRoad, int maximumAffectedBlocks) {
+        for (BlockPos floor : cutSurfaces) {
+            BlockPos base = floor.above();
+            BlockPos rail = base.above();
+            BlockPos cap = rail.above();
+            if (roadSurfacePositions.contains(base) || roadSurfacePositions.contains(rail)
+                    || !existingRoad.test(base) || !existingRoad.test(rail)
+                    || !isBarrier(world.blockState(rail))) {
+                continue;
+            }
+            BlockState foundation = world.blockState(base);
+            if (!foundation.is(materials.deckFascia().getBlock())
+                    && !(foundation.getBlock() instanceof SlabBlock
+                    && foundation.getValue(SlabBlock.TYPE) == SlabType.DOUBLE)) {
+                continue;
+            }
+            // A narrow railing can straddle the lower side of a half-block road connection.
+            if (!put(targets, surfacePositions, base, Blocks.AIR.defaultBlockState(), maximumAffectedBlocks)
+                    || !put(targets, surfacePositions, rail, Blocks.AIR.defaultBlockState(), maximumAffectedBlocks)
+                    || (existingRoad.test(cap) && isBarrierCap(world.blockState(cap))
+                    && !put(targets, surfacePositions, cap, Blocks.AIR.defaultBlockState(), maximumAffectedBlocks))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     boolean isBarrierCap(BlockState state) {
@@ -995,7 +1026,6 @@ public final class RoadStructurePlanner {
             if (!ground.solid()
                     || ground.fluidEncountered()
                     || ground.position().getY() >= candidate.topY()
-                    || candidate.topY() - ground.position().getY() > MAXIMUM_TERRAIN_FILL_HEIGHT
                     || existingRoadPosition.test(ground.position())) {
                 continue;
             }
@@ -1232,8 +1262,7 @@ public final class RoadStructurePlanner {
                 BlockPos position = block.position();
                 Ground ground = groundBelow(position, world, existingRoadPosition, groundCache);
                 int gap = position.getY() - ground.position().getY();
-                boolean roadBelow = ground.solid() && gap > AT_GRADE_ROAD_GAP
-                        && existingRoadPosition.test(ground.position());
+                boolean roadBelow = ground.roadSurface() && gap > AT_GRADE_ROAD_GAP;
                 // The chosen structure can require a deck at a specific rasterized column.
                 boolean interruptedFoundation = gap > AT_GRADE_ROAD_GAP && (!ground.solid() || roadBelow);
                 var location = locations.get(position);
@@ -1661,7 +1690,9 @@ public final class RoadStructurePlanner {
                         && !(world instanceof MaterializationRebuildWorld materialized
                                 && materialized.hasKnownRoadSurface(position));
                 if (ownSupport || unclassifiedFill) continue;
-                Ground ground = new Ground(position, true, fluidEncountered);
+                boolean roadSurface = !(world instanceof MaterializationRebuildWorld materialized
+                        && materialized.isSolidBaseFoundation(position));
+                Ground ground = new Ground(position, true, fluidEncountered, roadSurface);
                 cache.put(key, ground);
                 return ground;
             }
@@ -1672,14 +1703,15 @@ public final class RoadStructurePlanner {
             if (!isSolidTerrain(state) || isRoadDecoration(world, position)) {
                 continue;
             }
-            Ground ground = new Ground(position, true, fluidEncountered);
+            Ground ground = new Ground(position, true, fluidEncountered, false);
             cache.put(key, ground);
             return ground;
         }
         Ground ground = new Ground(
                 new BlockPos(surface.getX(), minimumY, surface.getZ()),
                 false,
-                fluidEncountered
+                fluidEncountered,
+                false
         );
         cache.put(key, ground);
         return ground;
@@ -1689,7 +1721,7 @@ public final class RoadStructurePlanner {
         return world instanceof MaterializationRebuildWorld materialized && materialized.isRoadDecoration(position);
     }
 
-    private static boolean isVegetation(BlockState state) {
+    static boolean isVegetation(BlockState state) {
         return !state.isAir()
                 && state.getFluidState().isEmpty()
                 && (state.canBeReplaced()
@@ -1884,7 +1916,8 @@ public final class RoadStructurePlanner {
     record Ground(
             BlockPos position,
             boolean solid,
-            boolean fluidEncountered
+             boolean fluidEncountered,
+             boolean roadSurface
     ) {
     }
 }
