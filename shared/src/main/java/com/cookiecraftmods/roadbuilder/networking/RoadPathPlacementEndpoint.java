@@ -175,7 +175,7 @@ public final class RoadPathPlacementEndpoint {
 
         ServerLevelPlacementBlockWorld world =
                 new ServerLevelPlacementBlockWorld(player.serverLevel());
-        var classificationWorld = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), existingNetwork);
+        var classificationWorld = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), existingNetwork).withPierRelocation();
         try {
             mutation = graph.withPlannedStructures(mutation, classificationWorld,
                     classificationWorld::isMaterializedRoadPosition, minimumRoadTypeLength);
@@ -193,6 +193,7 @@ public final class RoadPathPlacementEndpoint {
                                     + ", end=" + segment.referenceGeometry().end()).toList());
             return rejected(packet, PlacementResultCode.INVALID_GEOMETRY);
         }
+        classificationWorld = classificationWorld.withJunctionPlanning(mutation);
         RoadMaterializationPlanner materializer = new RoadMaterializationPlanner();
         var plannedRoads = materializer.planRoadsForJunctions(
                 dimension,
@@ -202,6 +203,8 @@ public final class RoadPathPlacementEndpoint {
                 limits
         );
         if (plannedRoads.result() instanceof BlockPlanResult.Failure failure) {
+            RoadBuilder.LOGGER.warn("Could not build road path from {} to {}: {}",
+                    planned.geometry().start(), planned.geometry().end(), failure.code());
             return rejected(packet, mapPlanFailure(failure.code()));
         }
         Map<RoadNodeId, BlockPlacementPlan> junctionPlans;
@@ -249,7 +252,14 @@ public final class RoadPathPlacementEndpoint {
             plan = com.cookiecraftmods.roadbuilder.placement.RoundaboutIslandPlanner.addIsland(
                     plan, ring, planned.preset().surfaceBlockWidth());
         }
+        var relocation = plannedRoads.updateExistingMaterializations(plan, limits);
+        if (relocation.result() instanceof BlockPlanResult.Failure failure) {
+            return rejected(packet, mapPlanFailure(failure.code()));
+        }
+        var replacedJunctions = RoadMaterializationRepartitioner.junctionsReplacedInPlace(
+                mutation, junctionPlans.keySet(), ledger);
         BlockPlacementPlan retainedPlan = plan;
+        plan = ((BlockPlanResult.Success) relocation.result()).plan();
         var restoredPlan = materializer.restoreReplacedFootprint(
                 plan, mutation, world, ledger, limits);
         if (restoredPlan instanceof BlockPlanResult.Failure failure) {
@@ -273,25 +283,9 @@ public final class RoadPathPlacementEndpoint {
         }
 
         PlacementOperationId operationId = committer.nextOperationId();
-        Set<RoadNodeId> inheritedJunctionOwners = RoadMaterializationRepartitioner.convertedJunctionOwners(mutation)
-                .entrySet().stream().filter(entry -> ledger.operation(RoadMaterializationOwner.node(entry.getKey())).isPresent())
-                .map(Map.Entry::getValue).collect(java.util.stream.Collectors.toSet());
-        boolean rebuildingGeometry = mutation.rebuildsExistingGeometry();
-        Map<RoadNodeId, BlockPlacementPlan> newlyOwnedJunctionPlans =
-                junctionPlans.entrySet().stream()
-                        .filter(entry -> !inheritedJunctionOwners.contains(entry.getKey()))
-                        .filter(entry -> rebuildingGeometry || ledger.operation(
-                                RoadMaterializationOwner.node(entry.getKey())
-                        ).isEmpty())
-                        .collect(java.util.stream.Collectors.toMap(
-                                Map.Entry::getKey,
-                                Map.Entry::getValue,
-                                (first, second) -> first,
-                                LinkedHashMap::new
-                        ));
         boolean repartitionsPlacement = mutation.placedSegments().size() > 1
                 || !mutation.segmentSplits().isEmpty()
-                || !newlyOwnedJunctionPlans.isEmpty();
+                || !junctionPlans.isEmpty() || !relocation.patches().isEmpty();
         RoadMaterializationRepartitioner repartitioner =
                 new RoadMaterializationRepartitioner(limits);
         List<OperationMaterializationRepartition> repartitions;
@@ -318,12 +312,11 @@ public final class RoadPathPlacementEndpoint {
                     dimension,
                     retainedPlan.positions()
             );
-            repartitions.add(repartitioner.prepare(
-                    prepared,
-                    mutation.materializedSegments(),
-                    dimension,
-                    newlyOwnedJunctionPlans
-            ));
+            var repartition = repartitioner.prepare(prepared, mutation.materializedSegments(),
+                    dimension, junctionPlans, replacedJunctions);
+            var partitions = new ArrayList<>(repartition.partitions());
+            partitions.addAll(relocation.patches());
+            repartitions.add(new OperationMaterializationRepartition(operationId, partitions));
         }
         if (jobs != null) {
             IncrementalPlacementJobService.EnqueueResult enqueue =
@@ -495,7 +488,7 @@ public final class RoadPathPlacementEndpoint {
                     decoratedSurface, structureSpans, planningWorld,
                     position -> existingRoad.test(position)
                             || proposedRoadPositions.contains(position));
-            BlockPlanResult structured = structurePlanner.addStructures(
+            BlockPlanResult structured = structurePlanner.addJunctionStructures(
                     decoratedSurface,
                     planningWorld,
                     structureSpans,

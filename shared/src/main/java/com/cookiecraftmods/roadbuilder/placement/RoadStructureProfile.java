@@ -4,6 +4,8 @@ import com.cookiecraftmods.roadbuilder.geometry.ReferenceGeometry;
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.network.RoadId;
 import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
+import com.cookiecraftmods.roadbuilder.preset.LaneType;
+import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
 import net.minecraft.core.BlockPos;
 
 import java.util.ArrayList;
@@ -35,6 +37,30 @@ final class RoadStructureProfile {
             return new Location(projection.span(), projection.lateral(), projection.leftX(), projection.leftZ());
         }
         return spans.size() == 1 ? new Location(spans.get(0), 0.0, 0.0, 0.0) : null;
+    }
+
+    boolean occupiesVehicleLane(BlockPos cell) {
+        return occupiesVehicleLane(cell, 0);
+    }
+
+    boolean occupiesVehicleLane(BlockPos cell, int clearanceHeight) {
+        if (alignments == null) {
+            indexAlignments();
+        }
+        RoadPoint point = new RoadPoint(cell.getX() + 0.5, cell.getY(), cell.getZ() + 0.5);
+        for (Alignment alignment : alignments) {
+            if (alignment.span.lanes().isEmpty()) continue;
+            Projection projection = alignment.project(point);
+            if (projection == null || projection.verticalOffset() < -0.75
+                    || projection.verticalOffset() > clearanceHeight + 0.75
+                    || !alignment.isDrivableColumn(projection.lateral())) continue;
+            // Lane offsets use the right-positive convention of RoadSegment.
+            if (alignment.span.lanes().stream().anyMatch(lane -> lane.type() == LaneType.VEHICLE
+                    && Math.abs(projection.lateral() + lane.lateralOffset()) < lane.width() / 2.0)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void indexAlignments() {
@@ -198,7 +224,7 @@ final class RoadStructureProfile {
         }
     }
 
-    private record Projection(Track track, double distance, double error,
+    private record Projection(Track track, double distance, double error, double verticalOffset,
             RoadStructurePlanner.StructureSpan span, double lateral, double leftX, double leftZ) {}
 
     private static final class Alignment {
@@ -207,6 +233,7 @@ final class RoadStructureProfile {
         private final double length;
         private final double step;
         private final List<RoadPoint> points;
+        private final List<RoadSurfaceRole> columns;
         private final ChordIndex index;
         private int chain = -1;
         private double startDistance;
@@ -216,6 +243,9 @@ final class RoadStructureProfile {
             this.span = span;
             ReferenceGeometry geometry = span.geometry();
             width = span.roadWidth();
+            columns = span.surfaceBands().stream()
+                    .flatMap(band -> java.util.Collections.nCopies(band.width(), band.role()).stream())
+                    .toList();
             length = geometry.length();
             int chords = Math.max(1, (int) Math.ceil(length / CHORD_LENGTH));
             step = length / chords;
@@ -224,6 +254,14 @@ final class RoadStructureProfile {
                 points.add(geometry.sample(chord == chords ? geometry.length() : step * chord).position());
             }
             index = new ChordIndex(points, width / 2.0 + 1);
+        }
+
+        private boolean isDrivableColumn(double lateral) {
+            int column = (int) Math.floor(width / 2.0 - lateral);
+            if (column < 0 || column >= width) return false;
+            if (columns.isEmpty()) return true;
+            RoadSurfaceRole role = columns.get(column);
+            return role == RoadSurfaceRole.PAVEMENT || role == RoadSurfaceRole.MARKING;
         }
 
         private Projection project(RoadPoint point) {
@@ -253,7 +291,7 @@ final class RoadStructureProfile {
                 if (reversed) {
                     distance = this.length - distance;
                 }
-                closest = new Projection(new Track(chain, column), startDistance + distance, error,
+                closest = new Projection(new Track(chain, column), startDistance + distance, error, y,
                         span, lateral, dz / length, -dx / length);
             }
             return closest;

@@ -30,6 +30,7 @@ import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -67,6 +68,7 @@ public final class RoadBuilderConstructionJobSavedData extends RoadSavedData {
     private static final String PARTITIONS_KEY = "partitions";
     private static final String OPERATION_ID_KEY = "operation_id";
     private static final String POSITIONS_KEY = "positions";
+    private static final String REMOVED_POSITIONS_KEY = "removed_positions";
     private static final String GRAPH_DELTA_KEY = "graph_delta";
     private static final String POSITION_KEY = "position";
     private static final String BEFORE_KEY = "before";
@@ -572,6 +574,10 @@ public final class RoadBuilderConstructionJobSavedData extends RoadSavedData {
                                 .mapToLong(BlockPos::asLong)
                                 .toArray()
                 );
+                if (!partition.removedPositions().isEmpty()) {
+                    partitionTag.putLongArray(REMOVED_POSITIONS_KEY,
+                            partition.removedPositions().stream().mapToLong(BlockPos::asLong).toArray());
+                }
                 partitions.add(partitionTag);
             }
             repartitionTag.put(PARTITIONS_KEY, partitions);
@@ -674,7 +680,9 @@ public final class RoadBuilderConstructionJobSavedData extends RoadSavedData {
                         partitionTags.getCompound(partitionIndex);
                 String partitionPath =
                         repartitionPath + ".partitions[" + partitionIndex + "]";
-                requireExactKeys(partitionTag, PARTITION_KEYS, partitionPath);
+                Set<String> keys = new HashSet<>(PARTITION_KEYS);
+                if (partitionTag.contains(REMOVED_POSITIONS_KEY)) keys.add(REMOVED_POSITIONS_KEY);
+                requireExactKeys(partitionTag, keys, partitionPath);
                 PlacementOperationId operationId = new PlacementOperationId(
                         readUuid(
                                 partitionTag.get(OPERATION_ID_KEY),
@@ -705,9 +713,8 @@ public final class RoadBuilderConstructionJobSavedData extends RoadSavedData {
                     );
                 }
                 long[] packedPositions = positionArray.getAsLongArray();
-                if (packedPositions.length == 0
-                        || packedPositions.length
-                        > MAXIMUM_TRANSITIONS_PER_JOB) {
+                if (packedPositions.length > MAXIMUM_TRANSITIONS_PER_JOB
+                        || packedPositions.length == 0 && !partitionTag.contains(REMOVED_POSITIONS_KEY)) {
                     throw malformed(
                             partitionPath + ".positions exceeds its limit"
                     );
@@ -725,11 +732,21 @@ public final class RoadBuilderConstructionJobSavedData extends RoadSavedData {
                 for (long packedPosition : packedPositions) {
                     positions.add(BlockPos.of(packedPosition));
                 }
-                partitions.add(new MaterializationPartition(
-                        operationId,
-                        owner,
-                        positions
-                ));
+                List<BlockPos> removedPositions = List.of();
+                if (partitionTag.contains(REMOVED_POSITIONS_KEY)) {
+                    if (!(partitionTag.get(REMOVED_POSITIONS_KEY) instanceof LongArrayTag removed)
+                            || removed.getAsLongArray().length == 0
+                            || removed.getAsLongArray().length > MAXIMUM_TRANSITIONS_PER_JOB) {
+                        throw malformed(partitionPath + ".removed_positions exceeds its limit or has the wrong type");
+                    }
+                    long[] packedRemoved = removed.getAsLongArray();
+                    totalPositionReferences += packedRemoved.length;
+                    if (totalPositionReferences > IncrementalPlacementMetadata.MAXIMUM_POSITION_REFERENCE_COUNT) {
+                        throw malformed(path + ".positions exceeds its total limit");
+                    }
+                    removedPositions = java.util.Arrays.stream(packedRemoved).mapToObj(BlockPos::of).toList();
+                }
+                partitions.add(new MaterializationPartition(operationId, owner, positions, removedPositions));
             }
             repartitions.add(new OperationMaterializationRepartition(
                     sourceId,

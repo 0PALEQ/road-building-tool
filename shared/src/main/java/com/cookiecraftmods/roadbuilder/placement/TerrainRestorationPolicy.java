@@ -20,6 +20,8 @@ public final class TerrainRestorationPolicy {
     }
 
     public static BlockState restorationState(BlockState state) {
+        // Nest clearance releases the bees. Demolition should not recreate the nest.
+        if (state.is(Blocks.BEE_NEST)) return Blocks.AIR.defaultBlockState();
         if (state.is(Blocks.FARMLAND) || state.is(Blocks.DIRT_PATH)) {
             return Blocks.DIRT.defaultBlockState();
         }

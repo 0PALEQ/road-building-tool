@@ -769,7 +769,7 @@ public final class PlacementRemovalEndpoint {
             combined = new RoadStructurePlanner().prepareStructureSurface(
                     combined, structureSpans, planningWorld, planningWorld::isMaterializedRoadPosition);
             BlockPlanResult structures = new RoadStructurePlanner()
-                    .addStructures(
+                    .addJunctionStructures(
                             combined,
                             planningWorld,
                             structureSpans,

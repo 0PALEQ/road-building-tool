@@ -1,17 +1,24 @@
 package com.cookiecraftmods.roadbuilder.placement;
 
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
+import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.network.JunctionDefinition;
 import com.cookiecraftmods.roadbuilder.network.JunctionSolveResult;
 import com.cookiecraftmods.roadbuilder.network.JunctionSolver;
+import com.cookiecraftmods.roadbuilder.network.PreparedRoadNetworkMutation;
+import com.cookiecraftmods.roadbuilder.network.PreparedSegmentSplit;
 import com.cookiecraftmods.roadbuilder.network.RoadGraphSnapshot;
+import com.cookiecraftmods.roadbuilder.network.RoadNodeId;
+import com.cookiecraftmods.roadbuilder.network.RoadSegmentId;
 import com.cookiecraftmods.roadbuilder.network.RoadLane;
 import com.cookiecraftmods.roadbuilder.network.RoadSegment;
 import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -38,9 +45,12 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
     private final Set<PlacementOperationId> removedIds;
     private final RoadGraphSnapshot network;
     private final RoadDecorationLookup roadDecorations;
+    private final Set<BlockPos> pierClearanceSurfaces;
+    private final JunctionPlanning junctionPlanning;
     private final Map<RoadMaterializationOwner, Set<ResourceLocation>> surfaceSoils = new HashMap<>();
     private final Map<RoadMaterializationOwner, Optional<Set<BlockPos>>> surfaceFootprints = new HashMap<>();
-    private final Map<RoadMaterializationOwner, Map<Long, Integer>> solidBaseSurfaceHeights = new HashMap<>();
+    private final Map<RoadMaterializationOwner, Map<Long, Integer>> surfaceHeights = new HashMap<>();
+    private final Map<RoadMaterializationOwner, RoadStructureProfile> laneProfiles = new HashMap<>();
     private final Map<BlockPos, BlockState> restoredStates = new HashMap<>();
     private Map<Long, Integer> restorationHeights;
 
@@ -52,12 +62,15 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
     public MaterializationRebuildWorld(PlacementBlockWorld world,
             PlacementOwnershipLedger ledger, Collection<PlacementOperationId> removedIds, RoadGraphSnapshot network) {
         this(world, ledger, removedIds, network,
-                world instanceof MaterializationRebuildWorld view && view.roadDecorations != null);
+                world instanceof MaterializationRebuildWorld view && view.roadDecorations != null,
+                world instanceof MaterializationRebuildWorld view ? view.pierClearanceSurfaces : null,
+                world instanceof MaterializationRebuildWorld view ? view.junctionPlanning : null);
     }
 
     private MaterializationRebuildWorld(PlacementBlockWorld world,
             PlacementOwnershipLedger ledger, Collection<PlacementOperationId> removedIds,
-            RoadGraphSnapshot network, boolean clearRoadDecorations) {
+            RoadGraphSnapshot network, boolean clearRoadDecorations, Set<BlockPos> pierClearanceSurfaces,
+            JunctionPlanning junctionPlanning) {
         this.ledger = java.util.Objects.requireNonNull(ledger, "ledger");
         java.util.Objects.requireNonNull(world, "world");
         if (world instanceof MaterializationRebuildWorld view && view.ledger == ledger) {
@@ -70,6 +83,8 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
             this.removedIds = Set.copyOf(removedIds);
         }
         this.network = network;
+        this.pierClearanceSurfaces = pierClearanceSurfaces;
+        this.junctionPlanning = junctionPlanning;
         this.roadDecorations = clearRoadDecorations
                 ? new RoadDecorationLookup(this::retainedLayer, this::layerHistory, this::blockState)
                 : null;
@@ -83,7 +98,179 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
 
     public static MaterializationRebuildWorld forRoadConstruction(PlacementBlockWorld world,
             PlacementOwnershipLedger ledger, Collection<PlacementOperationId> removedIds, RoadGraphSnapshot network) {
-        return new MaterializationRebuildWorld(world, ledger, removedIds, network, true);
+        return new MaterializationRebuildWorld(world, ledger, removedIds, network, true,
+                world instanceof MaterializationRebuildWorld view ? view.pierClearanceSurfaces : null,
+                world instanceof MaterializationRebuildWorld view ? view.junctionPlanning : null);
+    }
+
+    public MaterializationRebuildWorld withPierRelocation() {
+        return new MaterializationRebuildWorld(this, ledger, List.of(), network, roadDecorations != null,
+                new HashSet<>(), junctionPlanning);
+    }
+
+    public MaterializationRebuildWorld withJunctionPlanning(PreparedRoadNetworkMutation mutation) {
+        return withJunctionPlanning(mutation.placedSegments(), mutation.segmentSplits());
+    }
+
+    public MaterializationRebuildWorld withJunctionPlanning(
+            Collection<RoadSegment> placed, Collection<PreparedSegmentSplit> splits
+    ) {
+        Map<RoadNodeId, RoadPoint> connections = new HashMap<>();
+        for (RoadSegment segment : placed) {
+            var geometry = segment.referenceGeometry();
+            connections.putIfAbsent(segment.startNodeId(), geometry.start());
+            connections.putIfAbsent(segment.endNodeId(), geometry.end());
+        }
+        Map<RoadSegmentId, List<RoadSegment>> splitChildren = new HashMap<>();
+        splits.forEach(split -> splitChildren.put(split.original().id(), split.replacements()));
+        return new MaterializationRebuildWorld(this, ledger, List.of(), network, roadDecorations != null,
+                pierClearanceSurfaces, new JunctionPlanning(connections, splitChildren,
+                        new HashMap<>(), new HashMap<>(), new HashMap<>()));
+    }
+
+    boolean canKeepJunctionShoulder(BlockPos floor, BlockPos shoulder) {
+        if (network == null || junctionPlanning == null || !sharesRoadMaterialization(shoulder, floor)
+                || !hasKnownRoadSurface(shoulder) || occupiesExistingVehicleLane(shoulder, 0)) {
+            return false;
+        }
+        var owner = materializationOwner(retainedLayer(shoulder));
+        if (owner.type() == RoadMaterializationOwner.Type.NODE) {
+            return nearConnection(shoulder, owner.nodeId());
+        }
+        var segment = network.segments().get(owner.segmentId());
+        if (segment == null) return false;
+        return junctionPlanning.splitChildren().getOrDefault(segment.id(), List.of(segment)).stream()
+                .anyMatch(child -> nearConnection(shoulder, child.startNodeId())
+                        || nearConnection(shoulder, child.endNodeId()));
+    }
+
+    private boolean nearConnection(BlockPos position, RoadNodeId id) {
+        RoadPoint point = junctionPlanning.connections().get(id);
+        return point != null && Math.abs(point.y() - position.getY()) <= 2
+                && Math.hypot(point.x() - position.getX() - 0.5, point.z() - position.getZ() - 0.5)
+                        <= StraightRoadIntersectionMaterializer.MAXIMUM_LOCAL_FOOTPRINT_RADIUS;
+    }
+
+    boolean recoverLegacyJunctionSurface(BlockPos position, BlockState state) {
+        if (junctionPlanning == null || network == null) return false;
+        PositionChangeStack stack = ledger.stack(position).orElse(null);
+        // An older junction rebuild could put its pavement in the approach's operation.
+        // Leave stacked history and anything since changed by a player alone.
+        if (stack == null || stack.layers().size() != 1 || removedIds.contains(stack.top().operationId())
+                || !stack.top().beforeState().isAir() || !stack.top().afterState().equals(state)) return false;
+        PlacementOperation operation = ledger.operation(stack.top().operationId()).orElseThrow();
+        RoadMaterializationOwner owner = operation.materializationOwner().orElse(null);
+        if (owner == null || owner.type() != RoadMaterializationOwner.Type.SEGMENT
+                || junctionPlanning.splitChildren().containsKey(owner.segmentId())) return false;
+        RoadSegment segment = network.segments().get(owner.segmentId());
+        if (segment == null) return false;
+
+        boolean besideJunction = false;
+        for (RoadNodeId nodeId : List.of(segment.startNodeId(), segment.endNodeId())) {
+            var node = network.nodes().get(nodeId);
+            var junction = RoadMaterializationOwner.node(nodeId);
+            if (node == null || ledger.operation(junction).isEmpty()
+                    || Math.abs(node.position().y() - position.getY()) > 2
+                    || Math.hypot(node.position().x() - position.getX() - 0.5,
+                            node.position().z() - position.getZ() - 0.5)
+                            > StraightRoadIntersectionMaterializer.MAXIMUM_LOCAL_FOOTPRINT_RADIUS) continue;
+            List<RoadSegment> approaches = ownerSegments(junction);
+            if (!supersededByJunction(junction, position)
+                    && (approaches.stream().anyMatch(approach -> onOrNearPavement(
+                            RoadMaterializationOwner.segment(approach.id()), position))
+                        || onOrNearPavement(junction, position))) return false;
+            besideJunction |= approaches.stream().anyMatch(approach ->
+                    junctionPlanning.surfaceMaterials().computeIfAbsent(approach.id(), ignored ->
+                            surfaceMaterials(approach)).contains(state.getBlock()));
+        }
+        if (!besideJunction || !junctionPlanning.liveFootprints().computeIfAbsent(operation.id(),
+                ignored -> surfaceFootprints.computeIfAbsent(owner, this::surfaceFootprint)
+                        .map(footprint -> operation.positions().stream().anyMatch(footprint::contains))
+                        .orElse(false))) return false;
+        junctionPlanning.recovered().put(position.immutable(), operation);
+        return true;
+    }
+
+    private boolean supersededByJunction(RoadMaterializationOwner junction, BlockPos position) {
+        BlockPos floor = position.below();
+        BlockChangeLayer layer = retainedLayer(floor);
+        if (layer == null || !junction.equals(materializationOwner(layer))
+                || !isMaterializedRoadPosition(floor)) return false;
+        return surfaceFootprints.computeIfAbsent(junction, this::surfaceFootprint)
+                .map(footprint -> footprint.contains(floor) && !footprint.contains(position)).orElse(false);
+    }
+
+    private boolean onOrNearPavement(RoadMaterializationOwner owner, BlockPos position) {
+        var footprint = surfaceFootprints.computeIfAbsent(owner, this::surfaceFootprint);
+        if (footprint.isEmpty()) return true;
+        for (BlockPos neighbor : BlockPos.betweenClosed(position.offset(-1, -2, -1), position.offset(1, 2, 1))) {
+            if (footprint.orElseThrow().contains(neighbor)) return true;
+        }
+        return false;
+    }
+
+    private static Set<Block> surfaceMaterials(RoadSegment segment) {
+        var preset = segment.presetSnapshot();
+        var style = preset.intersectionStyle();
+        Set<ResourceLocation> materials = new HashSet<>(preset.pavementBlocks());
+        for (var column : preset.surfaceColumns()) {
+            materials.addAll(column.blocks());
+            materials.addAll(column.underlayBlocks());
+        }
+        materials.add(style.pavementBlock());
+        style.markingBlock().ifPresent(materials::add);
+        style.crosswalkBlock().ifPresent(materials::add);
+        style.stopLineBlock().ifPresent(materials::add);
+        Set<Block> blocks = new HashSet<>();
+        for (var id : materials) {
+            BuiltInRegistries.BLOCK.getOptional(id).ifPresent(block -> {
+                blocks.add(block);
+                RoadBlockStateFactory.slabCompanion(block.defaultBlockState())
+                        .ifPresent(companion -> blocks.add(companion.getBlock()));
+            });
+        }
+        return blocks;
+    }
+
+    List<MaterializationPartition> releaseRecoveredSurface(BlockPlacementPlan plan,
+            List<MaterializationPartition> existingPatches) {
+        if (junctionPlanning == null || junctionPlanning.recovered().isEmpty()) return existingPatches;
+        Map<PlacementOperation, List<BlockPos>> removals = new java.util.LinkedHashMap<>();
+        for (PlannedBlock block : plan.blocks()) {
+            PlacementOperation operation = junctionPlanning.recovered().get(block.position());
+            if (operation != null) {
+                removals.computeIfAbsent(operation, ignored -> new java.util.ArrayList<>()).add(block.position());
+            }
+        }
+        Map<PlacementOperationId, MaterializationPartition> patches = new java.util.LinkedHashMap<>();
+        existingPatches.forEach(patch -> patches.put(patch.operationId(), patch));
+        removals.forEach((operation, positions) -> {
+            MaterializationPartition existing = patches.get(operation.id());
+            List<BlockPos> additions = existing == null ? List.of() : existing.positions();
+            if (existing != null) positions.addAll(existing.removedPositions());
+            var removed = positions.stream().distinct().toList();
+            patches.put(operation.id(), new MaterializationPartition(operation.id(),
+                    operation.materializationOwner().orElseThrow(), additions, removed));
+        });
+        return List.copyOf(patches.values());
+    }
+
+    private record JunctionPlanning(Map<RoadNodeId, RoadPoint> connections,
+                                    Map<RoadSegmentId, List<RoadSegment>> splitChildren,
+                                    Map<BlockPos, PlacementOperation> recovered,
+                                          Map<PlacementOperationId, Boolean> liveFootprints,
+                                          Map<RoadSegmentId, Set<Block>> surfaceMaterials) {}
+
+    boolean canRelocatePier(BlockPos position) {
+        return pierClearanceSurfaces != null && roadPierAt(position) != null;
+    }
+
+    void recordPierClearanceSurfaces(BlockPlacementPlan surface) {
+        if (pierClearanceSurfaces != null) pierClearanceSurfaces.addAll(BlockPositionSets.nonAirTargets(surface));
+    }
+
+    Set<BlockPos> pierClearanceSurfaces() {
+        return pierClearanceSurfaces == null ? Set.of() : pierClearanceSurfaces;
     }
 
     @Override
@@ -152,6 +339,12 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
                 && !isRoadDecoration(position);
     }
 
+    boolean hasConflictingRoadLayer(BlockPos position, BlockState visible) {
+        BlockChangeLayer layer = retainedLayer(position);
+        return layer != null && !layer.afterState().isAir()
+                && !PlacementOwnershipLedger.protectsVisibleRoad(layer.afterState(), visible);
+    }
+
     boolean isRoadDecoration(BlockPos position) {
         return roadDecorations != null && !roadDecorations.decorationAt(position).isEmpty();
     }
@@ -186,6 +379,55 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
                 .map(footprint -> footprint.contains(position)).orElse(false);
     }
 
+    boolean occupiesExistingVehicleLane(BlockPos position, int clearanceHeight) {
+        if (network == null) return false;
+        for (int height = 0; height <= clearanceHeight; height++) {
+            BlockPos surface = position.below(height);
+            BlockChangeLayer layer = retainedLayer(surface);
+            if (layer == null || layer.afterState().isAir()) continue;
+            RoadMaterializationOwner owner = materializationOwner(layer);
+            if (owner != null && PlacementOwnershipLedger.protectsVisibleRoad(layer.afterState(), blockState(surface))
+                    && laneProfiles.computeIfAbsent(owner, key -> new RoadStructureProfile(ownerSegments(key).stream()
+                            .map(RoadStructurePlanner.StructureSpan::forSegment).toList()))
+                            .occupiesVehicleLane(position, clearanceHeight)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    PlacementOperation roadPierAt(BlockPos position) {
+        BlockChangeLayer layer = retainedLayer(position);
+        if (network == null || layer == null || !layer.afterState().is(Blocks.STONE_BRICKS)
+                || !blockState(position).equals(layer.afterState()) || hasBlockEntity(position)) return null;
+        PlacementOperation operation = ledger.operation(layer.operationId()).orElse(null);
+        if (operation == null || operation.materializationOwner().isEmpty()) return null;
+        RoadMaterializationOwner owner = operation.materializationOwner().orElseThrow();
+        int deckY = pierDeckY(owner, position);
+        return position.getY() < deckY - RoadStructurePlanner.DECK_THICKNESS ? operation : null;
+    }
+
+    int pierDeckY(RoadMaterializationOwner owner, BlockPos position) {
+        int deckY = surfaceY(owner, position);
+        if (deckY == minimumBuildHeight()) return deckY;
+        // Half-block slopes and merged deck bands can put the built soffit a block
+        // above or below the pavement column rasterized from the current preset.
+        for (int offset : new int[]{0, 1, -1}) {
+            int y = deckY + offset;
+            BlockPos base = new BlockPos(position.getX(), y - RoadStructurePlanner.DECK_THICKNESS, position.getZ());
+            BlockChangeLayer layer = retainedLayer(base);
+            if (layer != null && owner.equals(materializationOwner(layer))) {
+                BlockState soffit = blockState(base);
+                if (soffit.is(Blocks.SMOOTH_STONE)) return y;
+            }
+        }
+        return minimumBuildHeight();
+    }
+
+    BlockChangeLayer retainedChange(BlockPos position) {
+        return retainedLayer(position);
+    }
+
     boolean isSolidBaseFoundation(BlockPos position) {
         if (network == null) return false;
         var layer = retainedLayer(position);
@@ -195,15 +437,24 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
         if (segment == null || segment.presetSnapshot().structure().type() != RoadStructureSettings.Type.SOLID_BASE) {
             return false;
         }
-        Map<Long, Integer> surfaceHeights = solidBaseSurfaceHeights.computeIfAbsent(owner, key -> {
+        if (position.getY() < surfaceY(owner, position)) return true;
+
+        // A solid base can extend outside the rasterized surface at the edge of a junction.
+        // A continuous owned block directly above closes this column to traffic.
+        BlockPos above = position.above();
+        BlockState cap = blockState(above);
+        return (cap.blocksMotion() || cap.getBlock() instanceof net.minecraft.world.level.block.SlabBlock)
+                && cap.getFluidState().isEmpty() && sharesRoadMaterialization(above, position);
+    }
+
+    int surfaceY(RoadMaterializationOwner owner, BlockPos position) {
+        return surfaceHeights.computeIfAbsent(owner, key -> {
             Map<Long, Integer> heights = new HashMap<>();
             surfaceFootprints.computeIfAbsent(key, this::surfaceFootprint).ifPresent(positions ->
                     positions.forEach(surface -> heights.merge(columnKey(surface.getX(), surface.getZ()),
                             surface.getY(), Math::min)));
             return heights;
-        });
-        return position.getY() < surfaceHeights.getOrDefault(
-                columnKey(position.getX(), position.getZ()), minimumBuildHeight());
+        }).getOrDefault(columnKey(position.getX(), position.getZ()), minimumBuildHeight());
     }
 
     private RoadMaterializationOwner materializationOwner(BlockChangeLayer layer) {
@@ -256,6 +507,12 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
         } else {
             var node = network.nodes().get(owner.nodeId());
             if (node == null) return Optional.empty();
+            if (SmoothRoadTransitionMaterializer.supports(node, segments)) {
+                surface = new SmoothRoadTransitionMaterializer().plan(dimension(), node, segments,
+                        SURFACE_LOOKUP_LIMITS.maximumAffectedBlocks(), SURFACE_LOOKUP_LIMITS.maximumPlanningCandidates());
+                return surface instanceof BlockPlanResult.Success success
+                        ? Optional.of(BlockPositionSets.nonAirTargets(success.plan())) : Optional.empty();
+            }
             var definition = network.junctionDefinitions().getOrDefault(node.id(), JunctionDefinition.automatic(node.id()));
             if (!(new JunctionSolver().solve(node, segments, definition) instanceof JunctionSolveResult.Success solved)) {
                 return Optional.empty();
@@ -284,6 +541,18 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
                 && BlockTransitionStateMatcher.matchesUpdateDrivenTarget(blockState(support), lower.afterState());
     }
 
+    boolean isTunnelWallOpening(BlockPos wall, BlockPos pavement) {
+        int roofOffset = RoadTunnelPlanner.FREE_HEIGHT + 1;
+        BlockPos lintel = wall.above(roofOffset);
+        BlockPos roof = pavement.above(roofOffset);
+        return hasKnownRoadSurface(pavement) && !hasKnownRoadSurface(wall)
+                && blockState(lintel).is(Blocks.POLISHED_ANDESITE)
+                && blockState(roof).is(Blocks.POLISHED_ANDESITE)
+                && sharesRoadMaterialization(wall, pavement)
+                && sharesRoadMaterialization(wall, lintel)
+                && sharesRoadMaterialization(wall, roof);
+    }
+
     private List<BlockChangeLayer> layerHistory(BlockPos position) {
         return ledger.stack(position).map(PositionChangeStack::layers).orElse(List.of());
     }
@@ -298,6 +567,11 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
             }
         }
         return null;
+    }
+
+    @Override
+    public boolean canClearBeeNest(BlockPos position, BlockState state) {
+        return world.canClearBeeNest(position, state);
     }
 
     @Override

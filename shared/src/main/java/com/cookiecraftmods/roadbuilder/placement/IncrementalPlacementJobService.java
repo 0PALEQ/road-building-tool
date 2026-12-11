@@ -11,6 +11,7 @@ import com.cookiecraftmods.roadbuilder.persistence.DurableMutationJournal;
 import com.cookiecraftmods.roadbuilder.networking.RoadGraphPacketCodecs;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ArrayList;
@@ -313,9 +314,9 @@ public final class IncrementalPlacementJobService {
             // Keep the journal's real source for conflict detection and cancellation.
             // Only the published terrain baseline is simplified; overlapping roads
             // must retain their exact materialization (including slabs and stairs).
-            beforeStates.put(transition.position(), ledger.stack(transition.position()).isEmpty()
-                    ? TerrainRestorationPolicy.restorationState(transition.beforeState())
-                    : transition.beforeState());
+            BlockState before = transition.beforeState();
+            beforeStates.put(transition.position(), before.is(Blocks.BEE_NEST) || ledger.stack(transition.position()).isEmpty()
+                    ? TerrainRestorationPolicy.restorationState(before) : before);
         }
         BlockPlacementPlan plan = BlockPlacementPlan.create(
                 world.dimension(),
@@ -349,7 +350,7 @@ public final class IncrementalPlacementJobService {
             BlockState before,
             BlockState after
     ) {
-        if (world.hasBlockEntity(position) || before.hasBlockEntity()) {
+        if (world.hasProtectedBlockEntity(position, before)) {
             return PlacementCommitFailureCode.CURRENT_BLOCK_ENTITY_UNSUPPORTED;
         }
         if (after.hasBlockEntity()) {

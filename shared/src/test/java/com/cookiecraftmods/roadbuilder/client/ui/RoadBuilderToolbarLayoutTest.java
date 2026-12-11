@@ -17,6 +17,9 @@ class RoadBuilderToolbarLayoutTest {
             assertTrue(layout.elevationDisplay().bottom() <= layout.parallelDisplay().y());
             assertTrue(layout.parallelDisplay().bottom() <= layout.roadNodeSnappingButton().y());
             assertTrue(layout.roadNodeSnappingButton().bottom() <= layout.sunkenRoadButton().y());
+            assertTrue(layout.roadNodeSnappingButton().right() <= layout.roadLanePortSnappingButton().x());
+            assertTrue(layout.roadLanePortSnappingButton().right() <= layout.roadGuidelineSnappingButton().x());
+            assertTrue(layout.roadGuidelineSnappingButton().right() <= layout.roadAngleSnappingButton().x());
             assertTrue(layout.sunkenRoadButton().bottom() <= layout.toolModePanel().bottom());
             assertTrue(layout.owns(layout.sunkenRoadButton().x(), layout.sunkenRoadButton().y()));
             assertEquals(layout.panel().y(), layout.toolModePanel().y());

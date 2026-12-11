@@ -120,6 +120,7 @@ public final class StraightRoadToolController {
     private boolean pendingCrosswalkToggle;
     private boolean pendingDirectionInversion;
     private RoadSnappingMode snappingMode = RoadSnappingMode.ALL;
+    private boolean lanePortSnapping = true;
     private final Map<RoadSegmentId, List<AuxiliaryLanePorts.Port>> lanePorts = new HashMap<>();
     private List<AuxiliaryLanePorts.Port> visibleLanePorts = List.of();
     private AuxiliaryLanePorts.Port hoveredLanePort;
@@ -321,13 +322,15 @@ public final class StraightRoadToolController {
             boolean override = temporarySnapOverride(client);
             PointerSnap input = new PointerSnap(rawResult, activeTool, startTarget, elevationOffset,
                     snappingMode, snapSettings, parallelEnabled, freehandDrawing, override, preset,
+                    lanePortSnapping && !override && !parallelEnabled && LaneConnectionSnapping.selectingEndpoint(
+                            activeTool, startTarget != null, pathPoints.size()) ? ray : null,
                     pathPoints.isEmpty() ? null : pathPoints.get(0),
                     pathPoints.isEmpty() ? null : pathPoints.get(pathPoints.size() - 1), pathPoints.size());
             double previousRadius = roundaboutRadius;
             updateRoundaboutRadius(client);
             if (!input.equals(pointerSnap) || roundaboutRadius != previousRadius) {
                 AuxiliaryLanePorts.Port previousPort = hoveredLanePort;
-                CursorTargetResult nextResult = applySnapping(rawResult, startTarget, override, preset);
+                CursorTargetResult nextResult = applySnapping(rawResult, startTarget, override, preset, input.laneAim());
                 boolean changed = pointerSnap == null || !Objects.equals(pointerSnap.preset(), preset)
                         || snapSettingsChanged || roundaboutRadius != previousRadius
                         || !nextResult.equals(cursorResult) || !Objects.equals(previousPort, hoveredLanePort);
@@ -349,7 +352,8 @@ public final class StraightRoadToolController {
     private record PointerSnap(
             CursorTargetResult rawResult, RoadBuilderTool tool, CursorTarget start, int elevation,
             RoadSnappingMode mode, RoadSnapSettings settings, boolean parallel, boolean freehand,
-            boolean override, RoadPresetCatalogEntry preset, CursorTarget first, CursorTarget last, int count
+            boolean override, RoadPresetCatalogEntry preset, CursorRay laneAim,
+            CursorTarget first, CursorTarget last, int count
     ) {
     }
 
@@ -543,9 +547,13 @@ public final class StraightRoadToolController {
         return isRoadPlacementTool() ? visibleLanePorts : List.of();
     }
 
+    public boolean isSnappedToLanePort(AuxiliaryLanePorts.Port port) {
+        return port.equals(hoveredLanePort);
+    }
+
     public List<RoadNodeMarker> visibleNodeMarkers(Vec3 camera) {
         RoadPoint position = new RoadPoint(camera.x, camera.y, camera.z);
-        double range = ConstructionLimits.DEFAULT_MAXIMUM_DISTANCE;
+        double range = Math.min(snapSettings.guidelineRange(), ConstructionLimits.DEFAULT_MAXIMUM_DISTANCE);
         return snapIndex.nodesNear(position, range).stream()
                 .filter(node -> node.position().distanceTo(position) <= range)
                 .map(node -> nodeMarkers.computeIfAbsent(node.id(), ignored -> {
@@ -618,6 +626,10 @@ public final class StraightRoadToolController {
 
     public RoadSnappingMode snappingMode() {
         return snappingMode;
+    }
+
+    public boolean lanePortSnapping() {
+        return lanePortSnapping;
     }
 
     public Component snappingButtonLabel() {
@@ -1035,6 +1047,12 @@ public final class StraightRoadToolController {
                 setSnappingMode(client, snappingMode.toggleNodes());
                 return;
             }
+            if (layout.roadLanePortSnappingButton().contains(guiX, guiY)) {
+                lanePortSnapping = !lanePortSnapping;
+                pointerSnap = null;
+                updatePointer(client);
+                return;
+            }
             if (layout.roadGuidelineSnappingButton().contains(guiX, guiY)) {
                 setSnappingMode(client, snappingMode.toggleGuidelines());
                 return;
@@ -1280,11 +1298,7 @@ public final class StraightRoadToolController {
         if (continuation == null) {
             return;
         }
-        CursorTargetResult nextResult = applySnapping(
-                client,
-                CursorRaycaster.cast(client),
-                continuation
-        );
+        CursorTargetResult nextResult = applySnapping(client, continuation);
         CursorTarget target = nextResult.target().orElse(null);
         if (target == null
                 || continuation.blockPosition().equals(target.blockPosition())) {
@@ -2102,14 +2116,14 @@ public final class StraightRoadToolController {
 
     private CursorTargetResult applySnapping(
             Minecraft client,
-            CursorTargetResult rawResult,
             CursorTarget snapStart
     ) {
         updateGraphIndex(currentGraph(client).orElse(null));
         // A continuation probes a different start and shares the visible snap results.
         pointerSnap = null;
-        return applySnapping(rawResult, snapStart, temporarySnapOverride(client),
-                RoadBuilderClientNetworking.selectedPreset().orElse(null));
+        CursorRay ray = CursorRaycaster.ray(client).orElse(null);
+        return applySnapping(CursorRaycaster.cast(client, ray), snapStart, temporarySnapOverride(client),
+                RoadBuilderClientNetworking.selectedPreset().orElse(null), ray);
     }
 
     private static boolean temporarySnapOverride(Minecraft client) {
@@ -2120,7 +2134,7 @@ public final class StraightRoadToolController {
 
     private CursorTargetResult applySnapping(
             CursorTargetResult rawResult, CursorTarget snapStart, boolean temporaryOverride,
-            RoadPresetCatalogEntry preset
+            RoadPresetCatalogEntry preset, CursorRay ray
     ) {
         CursorTarget raw = rawResult.target().orElse(null);
         if (raw == null) {
@@ -2147,19 +2161,24 @@ public final class StraightRoadToolController {
         visibleLanePorts = List.of();
         boolean selectingEndpoint = LaneConnectionSnapping.selectingEndpoint(
                 activeTool, snapStart != null, pathPoints.size());
-        if (selectingEndpoint && snappingMode.snapsNodes() && !parallelEnabled
-                && activeTool != RoadBuilderTool.ROUNDABOUT) {
+        if (selectingEndpoint && lanePortSnapping && !parallelEnabled) {
             int width = preset == null ? Integer.MAX_VALUE : preset.surfaceWidth();
-            visibleLanePorts = snapIndex.segmentsNear(elevatedPoint, null, snapSettings.guidelineRange()).stream()
+            double searchRange = Math.max(snapSettings.guidelineRange(), snapSettings.lanePortRange());
+            visibleLanePorts = snapIndex.segmentsNear(raw.roadPoint(), null, searchRange).stream()
                     .flatMap(segment -> lanePorts.computeIfAbsent(segment.id(),
                             ignored -> AuxiliaryLanePorts.ports(List.of(segment))).stream())
                     .filter(port -> port.roadWidth() > width)
                     .filter(port -> port.incoming() == (snapStart == null))
-                    .filter(port -> port.position().distanceTo(elevatedPoint) <= snapSettings.guidelineRange())
+                    .filter(port -> port.position().distanceTo(raw.roadPoint()) <= searchRange)
                     .toList();
+            List<RoadNode> competingNodes = snappingMode.snapsNodes()
+                    ? snapIndex.nodesNear(elevatedPoint, snapSettings.range()).stream()
+                            .filter(node -> snapStart == null || !node.position().equals(snapStart.roadPoint()))
+                            .toList()
+                    : List.of();
             hoveredLanePort = temporaryOverride ? null : LaneConnectionSnapping.nearest(
-                    elevatedPoint, visibleLanePorts, snapIndex.nodesNear(elevatedPoint),
-                    snapSettings.range()).orElse(null);
+                    raw.roadPoint(), elevatedPoint, ray, visibleLanePorts, competingNodes,
+                    snapSettings.lanePortRange(), snapSettings.range()).orElse(null);
             snapGuides = List.of();
             if (hoveredLanePort != null) {
                 RoadPoint position = hoveredLanePort.position();

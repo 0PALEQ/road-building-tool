@@ -110,6 +110,22 @@ class SlopingCrossingTest {
         assertEquals(3,graph.snapshot().segments().size());
     }
 
+    @Test void junctionBlendsOpposingGradesWhereTheApproachesMeet() {
+        var material = MinecraftIds.id("minecraft", "gray_concrete");
+        var lane = new LaneComponent(LaneType.VEHICLE, 3, 0, LaneTravelDirection.FORWARD);
+        var snapshot = new RoadPresetSnapshot(19, material, List.of(lane));
+        var node = new RoadNode(RoadNodeId.create(), new RoadPoint(0, 70, 0));
+        var arms = List.of(new RoadPoint(24, 76, 0), new RoadPoint(-24, 70, 0), new RoadPoint(0, 64, 24))
+                .stream().map(end -> RoadSegment.path(RoadSegmentId.create(), RoadId.create(), node.id(),
+                        RoadNodeId.create(), new StraightGeometry(node.position(), end), material, 1,
+                        snapshot, TrafficHandedness.RHT, List.of(RoadLaneId.create()))).toList();
+        var field = new JunctionSurfaceElevation(node, arms);
+        assertEquals(70, field.height(8, 8), 1e-8);
+        assertTrue(Math.abs(field.height(8, 8.1) - field.height(8.1, 8)) < 0.5);
+        assertEquals(72, field.height(8, 0), 1e-8);
+        assertEquals(68, field.height(0, 8), 1e-8);
+    }
+
     @Test void longAndComplexProfilesSurviveSaveAndNetworkSync() {
         var material=MinecraftIds.id("minecraft","gray_concrete");
         var preset=new RoadPreset(RoadPreset.CURRENT_SCHEMA_VERSION,1,3,material,

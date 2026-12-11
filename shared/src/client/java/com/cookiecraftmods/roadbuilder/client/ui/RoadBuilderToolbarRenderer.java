@@ -48,6 +48,8 @@ public final class RoadBuilderToolbarRenderer {
             MinecraftIds.id("roadbuilder", "textures/gui/lane_paths.png");
     private static final ResourceLocation CROSSWALK_ICON =
             MinecraftIds.id("roadbuilder", "textures/gui/crosswalk.png");
+    private static final ResourceLocation SNAP_LANE_ENDPOINT_ICON =
+            MinecraftIds.id("roadbuilder", "textures/gui/snap_lane_endpoint.png");
     private static final ResourceLocation SNAP_ENDPOINT_ICON =
             MinecraftIds.id("roadbuilder", "textures/gui/snap_endpoint.png");
     private static final ResourceLocation SNAP_GUIDELINE_ICON =
@@ -213,6 +215,14 @@ public final class RoadBuilderToolbarRenderer {
         );
         roadSnappingButton(
                 graphics,
+                layout.roadLanePortSnappingButton(),
+                cursor,
+                tool.lanePortSnapping(),
+                SNAP_LANE_ENDPOINT_ICON,
+                highContrast
+        );
+        roadSnappingButton(
+                graphics,
                 layout.roadGuidelineSnappingButton(),
                 cursor,
                 tool.snappingMode().snapsGuidelines(),
@@ -289,6 +299,34 @@ public final class RoadBuilderToolbarRenderer {
                         entries,
                         tool.presetPage()
                 );
+        RoadGuiDrawing.batchFills(graphics,
+                () -> renderPresetCards(graphics, layout, cursor, highContrast, selected, window));
+        renderPageBullets(graphics, layout, tool, entries);
+        UiRectangle add = layout.presetEditorButton();
+        fillButton(
+                graphics,
+                add,
+                add.contains(cursor.x(), cursor.y())
+                        ? CONTROL_HOVERED
+                        : CONTROL_BACKGROUND,
+                BORDER_PANEL_HIGHLIGHT
+        );
+        drawTextureIcon(
+                graphics,
+                add,
+                ROAD_PRESET_EDITOR_ICON,
+                0xFFFFFF
+        );
+    }
+
+    private static void renderPresetCards(
+            GuiGraphics graphics,
+            RoadBuilderToolbarLayout layout,
+            CursorPosition cursor,
+            boolean highContrast,
+            ResourceLocation selected,
+            RoadBuilderToolbarPresetWindow window
+    ) {
         for (int index = 0;
              index < RoadBuilderToolbarLayout.PRESET_SLOT_COUNT;
              index++) {
@@ -335,22 +373,6 @@ public final class RoadBuilderToolbarRenderer {
                 }
             }
         }
-        renderPageBullets(graphics, layout, tool, entries);
-        UiRectangle add = layout.presetEditorButton();
-        fillButton(
-                graphics,
-                add,
-                add.contains(cursor.x(), cursor.y())
-                        ? CONTROL_HOVERED
-                        : CONTROL_BACKGROUND,
-                BORDER_PANEL_HIGHLIGHT
-        );
-        drawTextureIcon(
-                graphics,
-                add,
-                ROAD_PRESET_EDITOR_ICON,
-                0xFFFFFF
-        );
     }
 
     private static void renderCategoryTabs(
@@ -1297,6 +1319,10 @@ public final class RoadBuilderToolbarRenderer {
             tooltip = Component.translatable(
                     "tooltip.roadbuilder.snap_endpoints"
             );
+        } else if (tool.selectedGroup() == RoadBuilderToolGroup.ROADS
+                && layout.roadLanePortSnappingButton()
+                .contains(cursor.x(), cursor.y())) {
+            tooltip = Component.translatable("tooltip.roadbuilder.snap_lane_ports");
         } else if (tool.selectedGroup() == RoadBuilderToolGroup.ROADS
                 && layout.roadGuidelineSnappingButton()
                 .contains(cursor.x(), cursor.y())) {

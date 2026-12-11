@@ -2,6 +2,7 @@ package com.cookiecraftmods.roadbuilder.placement;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.CarpetBlock;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ArrayList;
@@ -277,10 +278,9 @@ public final class BlockPlanCommitter {
 
         try {
             Map<BlockPos, BlockState> restorationStates = new LinkedHashMap<>(beforeStates);
-            if (!restorationOverlay) {
-                restorationStates.replaceAll((position, state) -> ledger.stack(position).isEmpty()
-                        ? TerrainRestorationPolicy.restorationState(state) : state);
-            }
+            restorationStates.replaceAll((position, state) ->
+                    state.is(Blocks.BEE_NEST) || (!restorationOverlay && ledger.stack(position).isEmpty())
+                            ? TerrainRestorationPolicy.restorationState(state) : state);
             if (owner == null) {
                 ledger.recordPlacement(
                         operationId,
@@ -317,7 +317,7 @@ public final class BlockPlanCommitter {
             BlockState beforeState,
             BlockState targetState
     ) {
-        if (world.hasBlockEntity(position) || beforeState.hasBlockEntity()) {
+        if (world.hasProtectedBlockEntity(position, beforeState)) {
             return PlacementCommitFailureCode.CURRENT_BLOCK_ENTITY_UNSUPPORTED;
         }
         if (targetState.hasBlockEntity()) {

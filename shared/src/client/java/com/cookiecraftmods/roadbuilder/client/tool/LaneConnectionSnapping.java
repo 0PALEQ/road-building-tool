@@ -10,7 +10,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.Optional;
 
-// Lane ports compete with center nodes only during endpoint selection
+// Lane ports compete with enabled node snapping only during endpoint selection.
 public final class LaneConnectionSnapping {
     private LaneConnectionSnapping() { }
 
@@ -43,17 +43,42 @@ public final class LaneConnectionSnapping {
         };
     }
 
-    public static Optional<AuxiliaryLanePorts.Port> nearest(RoadPoint cursor,
-            Collection<AuxiliaryLanePorts.Port> ports, Collection<RoadNode> nodes, double range) {
+    public static Optional<AuxiliaryLanePorts.Port> nearest(RoadPoint surface, RoadPoint elevated,
+            CursorRay ray, Collection<AuxiliaryLanePorts.Port> ports, Collection<RoadNode> nodes,
+            double portRange, double nodeRange) {
         double centerDistance = nodes.stream()
-                .filter(node -> Math.abs(node.position().y() - cursor.y()) <= 2)
-                .mapToDouble(node -> node.position().distanceTo(cursor)).min().orElse(Double.POSITIVE_INFINITY);
+                .filter(node -> Math.abs(node.position().y() - elevated.y())
+                        <= RoadSnapResolver.NODE_SNAP_MAXIMUM_VERTICAL_GAP)
+                .filter(node -> horizontalDistance(node.position(), elevated) <= nodeRange)
+                .mapToDouble(node -> aimDistance(elevated, ray, node.position()))
+                .min().orElse(Double.POSITIVE_INFINITY);
         return ports.stream()
-                .filter(port -> Math.hypot(port.position().x() - cursor.x(), port.position().z() - cursor.z()) <= range)
-                .filter(port -> Math.abs(port.position().y() - cursor.y()) <= 2)
-                .filter(port -> port.position().distanceTo(cursor) < centerDistance)
-                .min(Comparator.comparingDouble((AuxiliaryLanePorts.Port port) -> port.position().distanceTo(cursor))
-                        .thenComparing(AuxiliaryLanePorts.Port::segmentId)
-                        .thenComparing(AuxiliaryLanePorts.Port::laneId));
+                .filter(port -> Math.min(Math.abs(port.position().y() - surface.y()),
+                        Math.abs(port.position().y() - elevated.y())) <= 2)
+                .map(port -> new PortCandidate(port, aimDistance(surface, ray, port.position())))
+                .filter(candidate -> candidate.distance() <= portRange
+                        && (candidate.distance() <= 0.65 || candidate.distance() < centerDistance))
+                .min(Comparator.comparingDouble(PortCandidate::distance)
+                        .thenComparingDouble(candidate -> Math.abs(candidate.port().position().y() - surface.y()))
+                        .thenComparing(candidate -> candidate.port().segmentId())
+                        .thenComparing(candidate -> candidate.port().laneId()))
+                .map(PortCandidate::port);
     }
+
+    private static double aimDistance(RoadPoint cursor, CursorRay ray, RoadPoint target) {
+        if (ray != null && Math.abs(ray.direction().y()) > 1e-6) {
+            // The marker is drawn just above the road block, on the same plane used for aiming.
+            double distance = (target.y() + 1.05 - ray.origin().y()) / ray.direction().y();
+            if (distance >= 0 && distance <= ray.maximumDistance()) {
+                return horizontalDistance(ray.origin().add(ray.direction().scale(distance)), target);
+            }
+        }
+        return horizontalDistance(cursor, target);
+    }
+
+    private static double horizontalDistance(RoadPoint first, RoadPoint second) {
+        return Math.hypot(first.x() - second.x(), first.z() - second.z());
+    }
+
+    private record PortCandidate(AuxiliaryLanePorts.Port port, double distance) {}
 }

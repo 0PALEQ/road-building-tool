@@ -42,7 +42,7 @@ public record IncrementalPlacementMetadata(
         for (OperationMaterializationRepartition repartition : repartitions) {
             partitionCount += repartition.partitions().size();
             for (MaterializationPartition partition : repartition.partitions()) {
-                positionReferences += partition.positions().size();
+                positionReferences += (long) partition.positions().size() + partition.removedPositions().size();
             }
         }
         if (partitionCount > MAXIMUM_PARTITION_COUNT) {

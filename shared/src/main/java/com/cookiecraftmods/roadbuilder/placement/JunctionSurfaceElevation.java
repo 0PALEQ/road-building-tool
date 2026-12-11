@@ -7,8 +7,10 @@ import net.minecraft.world.level.block.Blocks;
 import java.util.*;
 
 final class JunctionSurfaceElevation {
+    private static final double APPROACH_BLEND_WIDTH = 2.0;
     private record Chord(RoadPoint a, RoadPoint b) {}
     private record Arm(List<Chord> chords) {}
+    private record ApproachHeight(double distance, double height) {}
     private final List<Arm> arms = new ArrayList<>();
     private final double fallback;
     private final boolean level;
@@ -36,24 +38,44 @@ final class JunctionSurfaceElevation {
     }
 
     double height(double x, double z) {
-        double weighted=0, total=0, closest=Double.POSITIVE_INFINITY, selected=fallback;
-        for (var arm : arms) {
-            double nearest=Double.POSITIVE_INFINITY, y=fallback;
-            for (var c : arm.chords()) {
-                double dx=c.b.x()-c.a.x(), dz=c.b.z()-c.a.z(), divisor=dx*dx+dz*dz;
-                if (divisor<1e-10) continue;
-                double t=Math.max(0,Math.min(1,((x-c.a.x())*dx+(z-c.a.z())*dz)/divisor));
-                double distance=Math.pow(x-c.a.x()-t*dx,2)+Math.pow(z-c.a.z()-t*dz,2);
-                if (distance<nearest) {
-                    nearest=distance;
-                    y=c.a.y()+(c.b.y()-c.a.y())*t;
+        List<ApproachHeight> heights = new ArrayList<>(arms.size());
+        double closest = Double.POSITIVE_INFINITY;
+        for (Arm arm : arms) {
+            double nearest = Double.POSITIVE_INFINITY;
+            double height = fallback;
+            for (Chord chord : arm.chords()) {
+                double dx = chord.b().x() - chord.a().x();
+                double dz = chord.b().z() - chord.a().z();
+                double lengthSquared = dx * dx + dz * dz;
+                if (lengthSquared < 1e-10) continue;
+                double t = Math.max(0, Math.min(1,
+                        ((x - chord.a().x()) * dx + (z - chord.a().z()) * dz) / lengthSquared));
+                double offsetX = x - chord.a().x() - t * dx;
+                double offsetZ = z - chord.a().z() - t * dz;
+                double distanceSquared = offsetX * offsetX + offsetZ * offsetZ;
+                if (distanceSquared < nearest) {
+                    nearest = distanceSquared;
+                    height = chord.a().y() + (chord.b().y() - chord.a().y()) * t;
                 }
             }
-            if (nearest<closest) { closest=nearest; selected=y; }
-            double weight=1/Math.pow(0.25+nearest,2);
-            weighted+=weight*y; total+=weight;
+            if (Double.isFinite(nearest)) {
+                double distance = Math.sqrt(nearest);
+                closest = Math.min(closest, distance);
+                heights.add(new ApproachHeight(distance, height));
+            }
         }
-        return level?selected:total==0?fallback:weighted/total;
+        double weighted = 0;
+        double total = 0;
+        for (ApproachHeight approach : heights) {
+            // Blend the elevations where two approaches meet across the footprint.
+            // Away from that seam the original approach elevation defines the road.
+            double weight = level
+                    ? Math.pow(Math.max(0, 1 - (approach.distance() - closest) / APPROACH_BLEND_WIDTH), 2)
+                    : 1 / Math.pow(0.25 + approach.distance() * approach.distance(), 2);
+            weighted += weight * approach.height();
+            total += weight;
+        }
+        return total == 0 ? fallback : weighted / total;
     }
 
     /** Remove the old approach surface where the junction replaces its elevation. */

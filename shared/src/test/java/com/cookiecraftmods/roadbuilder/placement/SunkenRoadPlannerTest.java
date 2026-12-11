@@ -3,10 +3,12 @@ package com.cookiecraftmods.roadbuilder.placement;
 import com.cookiecraftmods.roadbuilder.compat.MinecraftBlocks;
 
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
+import com.cookiecraftmods.roadbuilder.geometry.CubicBezierGeometry;
 
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.geometry.StraightGeometry;
 import com.cookiecraftmods.roadbuilder.network.RoadPresetSnapshot;
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import com.cookiecraftmods.roadbuilder.networking.RoadGraphSnapshotS2CPacket;
 import com.cookiecraftmods.roadbuilder.persistence.RoadBuilderNetworkSavedData;
 import com.cookiecraftmods.roadbuilder.preset.*;
@@ -64,6 +66,27 @@ class SunkenRoadPlannerTest {
         };
         assertEquals(new BlockPlanResult.Failure(BlockPlanFailureCode.EXCAVATION_OBSTRUCTED),
                 planner.excavate(surface, Set.of(position), water, p -> false, 20000));
+    }
+
+    @Test void proposedApproachDoesNotProtectTerrainThatReplacedAnOldRoad() {
+        var floor = new BlockPos(-80, 69, 1145);
+        var obstacle = floor.above();
+        var surface = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(floor, Blocks.GRAY_CONCRETE.defaultBlockState())));
+        var world = new Terrain(70) {
+            @Override public BlockState blockState(BlockPos position) {
+                return position.equals(obstacle) ? Blocks.POLISHED_ANDESITE.defaultBlockState() : super.blockState(position);
+            }
+        };
+        var operation = PlacementOperationId.create();
+        var owner = RoadMaterializationOwner.segment(com.cookiecraftmods.roadbuilder.network.RoadSegmentId.create());
+        var ledger = PlacementOwnershipLedger.restore(Level.OVERWORLD, Map.of(obstacle, PositionChangeStack.of(
+                new BlockChangeLayer(operation, Blocks.GRASS_BLOCK.defaultBlockState(),
+                        Blocks.GRAY_CONCRETE.defaultBlockState()))), Map.of(operation, owner), () -> {});
+        var view = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of());
+        var result = new SunkenRoadPlanner().excavate(surface, Set.of(floor), view, obstacle::equals, 1000);
+        var plan = assertInstanceOf(BlockPlanResult.Success.class, result).plan();
+        assertTrue(plan.blocks().contains(new PlannedBlock(obstacle, Blocks.AIR.defaultBlockState())));
     }
 
     @Test void clipsTheSideSlopeAtAProtectedApproachWithoutRejectingTheRoad() {
@@ -369,6 +392,67 @@ class SunkenRoadPlannerTest {
             };
             assertInstanceOf(BlockPlanResult.Failure.class, planner.excavate(
                     clearing, Set.of(floor), world, above::equals, 20000));
+        }
+    }
+
+    @Test void opensTheSideOfAnOwnedTunnelAndKeepsItsRoof() {
+        var material = MinecraftIds.id("minecraft", "gray_concrete");
+        var preset = new RoadPreset(RoadPreset.CURRENT_SCHEMA_VERSION, 1, 19, material,
+                List.of(new LaneComponent(LaneType.VEHICLE, 3, 0, LaneTravelDirection.FORWARD)));
+        var graph = RoadBuilderNetworkSavedData.create(Level.OVERWORLD).graph();
+        var geometry = new CubicBezierGeometry(
+                new RoadPoint(-63.41677, 84, -244.15598), new RoadPoint(-105.62667, 84, -323.16728),
+                new RoadPoint(-139.55837, 84, -406.59783), new RoadPoint(-164.47681, 84, -492.64162));
+        var tunnel = new RoadStructureSettings(RoadStructureSettings.Type.TUNNEL, false,
+                RoadStructureSettings.QuaySide.NONE);
+        var mutation = graph.prepareRoadNetwork(geometry, material, preset, TrafficHandedness.RHT, tunnel);
+        graph.applyNetworkMutation(mutation);
+        BlockPos pavement = new BlockPos(-57, 84, -252);
+        BlockPos floor = pavement.east();
+        BlockPos lintel = floor.above(RoadTunnelPlanner.FREE_HEIGHT + 1);
+        BlockPos roof = lintel.west();
+        var andesite = Blocks.POLISHED_ANDESITE.defaultBlockState();
+        var concrete = Blocks.GRAY_CONCRETE.defaultBlockState();
+        var before = Blocks.STONE.defaultBlockState();
+        var air = Blocks.AIR.defaultBlockState();
+        var owner = RoadMaterializationOwner.segment(mutation.placedSegments().get(0).id());
+        var plan = BlockPlacementPlan.create(Level.OVERWORLD, List.of(new PlannedBlock(floor, concrete)));
+
+        for (boolean sameOwner : List.of(true, false)) {
+            var visible = new java.util.HashMap<BlockPos, BlockState>();
+            var stacks = new java.util.HashMap<BlockPos, PositionChangeStack>();
+            var tunnelId = PlacementOperationId.create();
+            var obstructionId = sameOwner ? tunnelId : PlacementOperationId.create();
+            for (BlockPos block : BlockPos.betweenClosed(floor, lintel)) {
+                var position = block.immutable();
+                visible.put(position, andesite);
+                var id = position.equals(floor.above()) ? obstructionId : tunnelId;
+                stacks.put(position, PositionChangeStack.of(new BlockChangeLayer(id, before, andesite)));
+            }
+            visible.put(pavement, concrete);
+            visible.put(roof, andesite);
+            stacks.put(pavement, PositionChangeStack.of(new BlockChangeLayer(tunnelId, before, concrete)));
+            stacks.put(roof, PositionChangeStack.of(new BlockChangeLayer(tunnelId, before, andesite)));
+            var ledger = PlacementOwnershipLedger.restore(Level.OVERWORLD, stacks, Map.of(tunnelId, owner), () -> {});
+            var world = new Terrain(83) {
+                @Override public int highestBlockY(int x, int z) { return lintel.getY(); }
+                @Override public BlockState blockState(BlockPos position) {
+                    return visible.getOrDefault(position, super.blockState(position));
+                }
+            };
+            var view = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), graph.snapshot());
+            var result = new SunkenRoadPlanner().excavate(plan, Set.of(floor), view,
+                    view::isMaterializedRoadPosition, 1000);
+            if (sameOwner) {
+                var opening = assertInstanceOf(BlockPlanResult.Success.class, result).plan();
+                for (int height = 1; height <= RoadTunnelPlanner.FREE_HEIGHT; height++) {
+                    assertTrue(opening.blocks().contains(new PlannedBlock(floor.above(height), air)));
+                }
+                assertFalse(opening.positions().contains(lintel));
+                assertFalse(opening.positions().contains(roof));
+            } else {
+                assertEquals(new BlockPlanResult.Failure(BlockPlanFailureCode.EXCAVATION_OBSTRUCTED), result);
+            }
         }
     }
 

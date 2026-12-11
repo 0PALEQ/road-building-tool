@@ -2,6 +2,7 @@ package com.cookiecraftmods.roadbuilder.placement;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.Objects;
@@ -137,14 +138,11 @@ public final class ConstructionJobBatchProcessor {
                 current,
                 transition.beforeState()
         )) {
-            String unsupported = unsupportedWorldState(
-                    position,
-                    current,
-                    transition.afterState(),
-                    world
-            );
-            if (unsupported != null) {
-                return TransitionResult.failed(unsupported);
+            boolean blockedSource = removal
+                    ? current.hasBlockEntity() || world.hasBlockEntity(position)
+                    : world.hasProtectedBlockEntity(position, current);
+            if (blockedSource || transition.afterState().hasBlockEntity()) {
+                return TransitionResult.failed("block entity transition is unsupported");
             }
             return write(
                     position,
@@ -190,7 +188,7 @@ public final class ConstructionJobBatchProcessor {
                         current,
                         transition.afterState()
                 )) {
-            return restoreTransition(transition, world, current);
+            return restoreTransition(transition, world, current, preserveThirdState);
         }
         if (BlockTransitionStateMatcher.matchesRecordedSource(
                 current,
@@ -202,7 +200,7 @@ public final class ConstructionJobBatchProcessor {
                 current,
                 transition.afterState()
         )) {
-            return restoreTransition(transition, world, current);
+            return restoreTransition(transition, world, current, preserveThirdState);
         }
         if (preserveThirdState) {
             /*
@@ -221,32 +219,17 @@ public final class ConstructionJobBatchProcessor {
     private static TransitionResult restoreTransition(
             ConstructionJobBlockTransition transition,
             PlacementBlockWorld world,
-            BlockState current
+            BlockState current,
+            boolean placement
     ) {
         BlockPos position = transition.position();
-        String unsupported = unsupportedWorldState(
-                position,
-                current,
-                transition.beforeState(),
-                world
-        );
-        if (unsupported != null) {
-            return TransitionResult.failed(unsupported);
-        }
-        return writeRestoration(position, transition.beforeState(), world);
-    }
-
-    private static String unsupportedWorldState(
-            BlockPos position,
-            BlockState current,
-            BlockState target,
-            PlacementBlockWorld world
-    ) {
+        BlockState original = transition.beforeState();
+        // An interrupted construction can put back the empty nest after the occupants were released.
         if (world.hasBlockEntity(position) || current.hasBlockEntity()
-                || target.hasBlockEntity()) {
-            return "block entity transition is unsupported";
+                || original.hasBlockEntity() && !(placement && original.is(Blocks.BEE_NEST))) {
+            return TransitionResult.failed("block entity transition is unsupported");
         }
-        return null;
+        return writeRestoration(position, original, world);
     }
 
     private static TransitionResult write(

@@ -5,6 +5,8 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BeehiveBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 
@@ -61,8 +63,15 @@ public final class ServerLevelPlacementBlockWorld implements PlacementBlockWorld
     }
 
     @Override
+    public boolean canClearBeeNest(BlockPos position, BlockState state) {
+        return state.is(Blocks.BEE_NEST)
+                && level.getBlockEntity(position) instanceof BeehiveBlockEntity nest
+                && nest.getBlockState().is(Blocks.BEE_NEST);
+    }
+
+    @Override
     public boolean setBlockState(BlockPos position, BlockState state) {
-        return level.setBlock(position, state, UPDATE_FLAGS);
+        return writeBlock(position, state, UPDATE_FLAGS);
     }
 
     @Override
@@ -70,7 +79,7 @@ public final class ServerLevelPlacementBlockWorld implements PlacementBlockWorld
             BlockPos position,
             BlockState state
     ) {
-        return level.setBlock(position, state, CONSTRUCTION_UPDATE_FLAGS);
+        return writeBlock(position, state, CONSTRUCTION_UPDATE_FLAGS);
     }
 
     @Override
@@ -78,6 +87,18 @@ public final class ServerLevelPlacementBlockWorld implements PlacementBlockWorld
             BlockPos position,
             BlockState state
     ) {
-        return level.setBlock(position, state, RESTORATION_UPDATE_FLAGS);
+        return writeBlock(position, state, RESTORATION_UPDATE_FLAGS);
+    }
+
+    private boolean writeBlock(BlockPos position, BlockState target, int flags) {
+        var source = level.getBlockState(position);
+        if (source.is(Blocks.BEE_NEST) && !target.hasBlockEntity()) {
+            if (!(level.getBlockEntity(position) instanceof BeehiveBlockEntity nest)) return false;
+            if (!nest.isEmpty()) {
+                nest.emptyAllLivingFromHive(null, source, BeehiveBlockEntity.BeeReleaseStatus.EMERGENCY);
+                if (!nest.isEmpty()) return false;
+            }
+        }
+        return level.setBlock(position, target, flags);
     }
 }

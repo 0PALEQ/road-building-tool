@@ -54,7 +54,7 @@ public final class RoadMaterializationPlanner {
             ResourceKey<Level> dimension, List<RoadSegment> segments,
             PlacementBlockWorld world, Predicate<BlockPos> existingRoadPosition, ConstructionLimits limits
     ) {
-        return plan(dimension, segments, world, existingRoadPosition, limits, false);
+        return plan(dimension, segments, world, existingRoadPosition, limits, true);
     }
 
     private PlannedRoads planRoads(
@@ -277,7 +277,8 @@ public final class RoadMaterializationPlanner {
             protectedPositions = BlockPositionSets.nonAirTargets(plan, block ->
                     surfacePositions.contains(block.position()) || !structurePlanner.isLandscaping(block.targetState()));
         }
-        var decorationPlacement = new RoadDecorationPlacement(plan, mergedSurface, world, existingRoadPosition);
+        var decorationPlacement = new RoadDecorationPlacement(plan, mergedSurface, world,
+                existingRoadPosition, structureSpans);
         List<RoadDecoration> decorations = new ArrayList<>(MedianTreePlanner.plan(decorationPlacement, segments));
         decorations.addAll(new StreetLampPlanner(decorationPlacement, structurePlanner).plan(segments));
         return new PlannedRoads(new BlockPlanResult.Success(plan), protectedPositions, List.copyOf(decorations),
@@ -290,6 +291,20 @@ public final class RoadMaterializationPlanner {
             this(result, protectedPositions, List.of(), null);
         }
 
+        public RoadPierRelocationPlanner.Result relocatePiers(BlockPlacementPlan plan, ConstructionLimits limits) {
+            return RoadPierRelocationPlanner.plan(plan, world, limits);
+        }
+
+        public RoadPierRelocationPlanner.Result updateExistingMaterializations(BlockPlacementPlan plan,
+                ConstructionLimits limits) {
+            var relocation = relocatePiers(plan, limits);
+            if (world == null || !(relocation.result() instanceof BlockPlanResult.Success success)) {
+                return relocation;
+            }
+            return new RoadPierRelocationPlanner.Result(relocation.result(),
+                    world.releaseRecoveredSurface(success.plan(), relocation.patches()));
+        }
+
         public BlockPlanResult withDecorations(Collection<BlockPlacementPlan> junctions, ConstructionLimits limits) {
             if (!(result instanceof BlockPlanResult.Success success)) {
                 return result;
@@ -298,20 +313,41 @@ public final class RoadMaterializationPlanner {
             BlockPlacementPlan plan = success.plan();
             Set<BlockPos> junctionPositions = new HashSet<>();
             junctions.forEach(junction -> junctionPositions.addAll(junction.positions()));
+            Set<BlockPos> junctionSurfaces = new HashSet<>();
+            junctions.forEach(junction -> junctionSurfaces.addAll(BlockPositionSets.nonAirTargets(junction)));
+            var structures = new RoadStructurePlanner();
+            Set<BlockPos> supersededBarriers = new HashSet<>();
+            for (PlannedBlock block : plan.blocks()) {
+                if (structures.isBarrier(block.targetState()) && junctionSurfaces.contains(block.position().below())) {
+                    supersededBarriers.add(block.position());
+                }
+            }
             Set<BlockPos> decorationRemoval = new HashSet<>();
             if (world != null) {
                 plan.blocks().forEach(block -> world.collectRoadDecorationRemoval(block.position(), decorationRemoval));
                 junctionPositions.forEach(position -> world.collectRoadDecorationRemoval(position, decorationRemoval));
             }
-            if (decorations.isEmpty() && decorationRemoval.isEmpty()) {
+            if (decorations.isEmpty() && decorationRemoval.isEmpty() && supersededBarriers.isEmpty()) {
                 return result;
             }
             Map<BlockPos, PlannedBlock> targets = new LinkedHashMap<>();
-            plan.blocks().forEach(block -> targets.put(block.position(), block));
+            for (PlannedBlock block : plan.blocks()) {
+                BlockPos position = block.position();
+                if (!supersededBarriers.contains(position)
+                        && !(structures.isBarrierCap(block.targetState())
+                        && supersededBarriers.contains(position.below()))) {
+                    targets.put(position, block);
+                }
+            }
             decorationRemoval.stream().filter(position -> !junctionPositions.contains(position)).forEach(position ->
                     targets.putIfAbsent(position, new PlannedBlock(position,
                             Blocks.AIR.defaultBlockState())));
             Set<BlockPos> occupied = new HashSet<>(junctionPositions);
+            for (BlockPos surface : junctionSurfaces) {
+                for (int height = 1; height <= RoadOverpassPlanner.MINIMUM_FREE_HEIGHT; height++) {
+                    occupied.add(surface.above(height));
+                }
+            }
             Set<BlockPos> treeBases = new HashSet<>();
             for (RoadDecoration decoration : decorations) {
                 if (occupied.contains(decoration.ground()) || decoration.blocks().stream()

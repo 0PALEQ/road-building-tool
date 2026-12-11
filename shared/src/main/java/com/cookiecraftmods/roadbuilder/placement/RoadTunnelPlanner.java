@@ -87,9 +87,9 @@ public final class RoadTunnelPlanner {
             }
             for (int offset = 1; offset <= FREE_HEIGHT; offset++) {
                 BlockPos clearance = surface.position().above(offset);
+                BlockState state = world.blockState(clearance);
                 if (existingRoadPosition.test(clearance)
-                        || world.hasBlockEntity(clearance)
-                        || world.blockState(clearance).isAir()) {
+                        || state.isAir() || world.hasProtectedBlockEntity(clearance, state)) {
                     continue;
                 }
                 if (!put(targets, clearance, Blocks.AIR.defaultBlockState(), maximumAffectedBlocks)) {
@@ -98,7 +98,7 @@ public final class RoadTunnelPlanner {
             }
             BlockPos roof = surface.position().above(FREE_HEIGHT + 1);
             if (!existingRoadPosition.test(roof)
-                    && !world.hasBlockEntity(roof)
+                    && !world.hasProtectedBlockEntity(roof, world.blockState(roof))
                     && !put(
                             targets,
                             roof,

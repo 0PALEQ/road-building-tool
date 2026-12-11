@@ -100,10 +100,12 @@ public final class StraightRoadPreviewRenderer {
             }
             for (var port : tool.visibleLanePorts()) {
                 var point = port.position();
+                boolean snapped = tool.isSnappedToLanePort(port);
+                double radius = snapped ? 0.75 : 0.65;
                 RoadWorldRendering.lineBox(matrices, markerLines,
-                        new AABB(point.x() - 0.65, point.y() + 1.02, point.z() - 0.65,
-                                point.x() + 0.65, point.y() + 1.08, point.z() + 0.65),
-                        0.1F, 0.95F, 0.3F, 1.0F);
+                        new AABB(point.x() - radius, point.y() + 1.02, point.z() - radius,
+                                point.x() + radius, point.y() + 1.08, point.z() + radius),
+                        0.1F, 0.95F, snapped ? 1.0F : 0.3F, 1.0F);
             }
             tool.startBlock().ifPresent(position -> RoadWorldRendering.lineBox(
                     matrices,

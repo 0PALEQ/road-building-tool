@@ -291,6 +291,10 @@ public final class RoadPathCrossingAnalyzer {
     }
 
     private static Intersection intersect(Chord first, Chord second) {
+        if (first.maxX() < second.minX() || second.maxX() < first.minX()
+                || first.maxZ() < second.minZ() || second.maxZ() < first.minZ()) {
+            return null;
+        }
         double rx = first.end().x() - first.start().x();
         double rz = first.end().z() - first.start().z();
         double sx = second.end().x() - second.start().x();
@@ -350,8 +354,17 @@ public final class RoadPathCrossingAnalyzer {
             RoadPoint start,
             RoadPoint end,
             double startFraction,
-            double endFraction
+            double endFraction,
+            double minX,
+            double maxX,
+            double minZ,
+            double maxZ
     ) {
+        private Chord(RoadPoint start, RoadPoint end, double startFraction, double endFraction) {
+            this(start, end, startFraction, endFraction,
+                    Math.min(start.x(), end.x()), Math.max(start.x(), end.x()),
+                    Math.min(start.z(), end.z()), Math.max(start.z(), end.z()));
+        }
     }
 
     private record Intersection(double firstFraction, double secondFraction) {

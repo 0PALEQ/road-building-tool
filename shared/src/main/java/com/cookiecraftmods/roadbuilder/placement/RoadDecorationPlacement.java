@@ -2,6 +2,8 @@ package com.cookiecraftmods.roadbuilder.placement;
 
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -17,13 +19,16 @@ final class RoadDecorationPlacement {
     private final Set<BlockPos> surface;
     private final PlacementBlockWorld world;
     private final Predicate<BlockPos> existingRoad;
+    private final RoadStructureProfile laneProfile;
 
     RoadDecorationPlacement(BlockPlacementPlan plan, BlockPlacementPlan surface,
-            PlacementBlockWorld world, Predicate<BlockPos> existingRoad) {
+            PlacementBlockWorld world, Predicate<BlockPos> existingRoad,
+            List<RoadStructurePlanner.StructureSpan> spans) {
         plan.blocks().forEach(block -> road.put(block.position(), block.targetState()));
         this.surface = BlockPositionSets.nonAirTargets(surface);
         this.world = world;
         this.existingRoad = existingRoad;
+        this.laneProfile = new RoadStructureProfile(spans);
     }
 
     static BlockPos approximateGround(RoadPoint point) {
@@ -45,16 +50,28 @@ final class RoadDecorationPlacement {
 
     RoadDecoration place(BlockPos ground, List<PlannedBlock> template, Rotation rotation,
             Set<BlockPos> replaceable) {
+        if (occupiesVehicleLane(ground, 0)) {
+            return null;
+        }
         BlockPos base = ground.above();
         List<PlannedBlock> blocks = new ArrayList<>(template.size());
         for (PlannedBlock block : template) {
             BlockPos position = base.offset(block.position().rotate(rotation));
-            if (!hasRoom(position, replaceable)) {
+            int clearance = block.targetState().getBlock() instanceof LeavesBlock
+                    ? 2 : RoadOverpassPlanner.MINIMUM_FREE_HEIGHT;
+            if (!hasRoom(position, replaceable) || (!block.targetState().is(Blocks.LIGHT)
+                    && occupiesVehicleLane(position, clearance))) {
                 return null;
             }
             blocks.add(new PlannedBlock(position, block.targetState().rotate(rotation)));
         }
         return new RoadDecoration(ground, blocks);
+    }
+
+    private boolean occupiesVehicleLane(BlockPos position, int clearanceHeight) {
+        return laneProfile.occupiesVehicleLane(position, clearanceHeight)
+                || world instanceof MaterializationRebuildWorld materialized
+                && materialized.occupiesExistingVehicleLane(position, clearanceHeight);
     }
 
     private boolean hasRoom(BlockPos position, Set<BlockPos> replaceable) {

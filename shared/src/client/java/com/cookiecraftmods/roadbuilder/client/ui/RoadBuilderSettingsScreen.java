@@ -139,6 +139,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
             addDistance(Distance.TREE_SPACING);
         } else {
             addDistance(Distance.SNAP_RANGE);
+            addDistance(Distance.LANE_PORT_SNAP_RANGE);
             addDistance(Distance.GRID_SPACING);
             addDistance(Distance.GUIDELINE_RANGE);
             addToggle("grid_enabled", () -> gridEnabled, value -> gridEnabled = value);
@@ -224,7 +225,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
     private UiRectangle row(String key) {
         int rowCount = switch (section) {
             case CAMERA, CONSTRUCTION -> 3;
-            case SNAPPING -> 6;
+            case SNAPPING -> 7;
             case SERVER -> 1;
         };
         int rowStep = Math.min(32, Math.max(1, (body.height() - PADDING) / rowCount));
@@ -297,6 +298,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
         streetLamps = preferences.streetLamps();
         priority = preferences.snapPriority();
         distances.put(Distance.SNAP_RANGE, formatDistance(preferences.snapRange()));
+        distances.put(Distance.LANE_PORT_SNAP_RANGE, formatDistance(preferences.lanePortSnapRange()));
         distances.put(Distance.GRID_SPACING, formatDistance(preferences.snapGridSpacing()));
         distances.put(Distance.GUIDELINE_RANGE, formatDistance(preferences.guidelineRange()));
         distances.put(Distance.LAMP_SPACING, Integer.toString(preferences.decorationSpacing().lamps()));
@@ -322,11 +324,13 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
 
     private RoadBuilderClientPreferences draftPreferences() {
         double snapRange = readDistance(Distance.SNAP_RANGE);
+        double lanePortSnapRange = readDistance(Distance.LANE_PORT_SNAP_RANGE);
         double gridSpacing = readDistance(Distance.GRID_SPACING);
         double guidelineRange = readDistance(Distance.GUIDELINE_RANGE);
         double lampSpacing = readDistance(Distance.LAMP_SPACING);
         double treeSpacing = readDistance(Distance.TREE_SPACING);
-        if (Double.isNaN(snapRange) || Double.isNaN(gridSpacing) || Double.isNaN(guidelineRange)
+        if (Double.isNaN(snapRange) || Double.isNaN(lanePortSnapRange)
+                || Double.isNaN(gridSpacing) || Double.isNaN(guidelineRange)
                 || Double.isNaN(lampSpacing) || Double.isNaN(treeSpacing)) {
             return null;
         }
@@ -334,7 +338,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
                 RoadBuilderClientPreferences.CURRENT_SCHEMA_VERSION,
                 invertMovement, invertHorizontalDrag, invertVerticalDrag,
                 snapRange, gridSpacing, priority, gridEnabled, tangentEnabled, guidelineRange, streetLamps,
-                new RoadDecorationSpacing((int) lampSpacing, (int) treeSpacing));
+                new RoadDecorationSpacing((int) lampSpacing, (int) treeSpacing), lanePortSnapRange);
     }
 
     private void draftChanged() {
@@ -454,6 +458,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
 
     private enum Distance {
         SNAP_RANGE("snap_range", RoadSnapSettings.MIN_RANGE, RoadSnapSettings.MAX_RANGE),
+        LANE_PORT_SNAP_RANGE("lane_port_snap_range", RoadSnapSettings.MIN_RANGE, RoadSnapSettings.MAX_RANGE),
         GRID_SPACING("grid_spacing", RoadSnapSettings.MIN_GRID_SPACING, RoadSnapSettings.MAX_GRID_SPACING),
         GUIDELINE_RANGE("guideline_range", RoadSnapSettings.MIN_GUIDELINE_RANGE, RoadSnapSettings.MAX_GUIDELINE_RANGE),
         LAMP_SPACING("lamp_spacing", RoadDecorationSpacing.MIN_LAMPS, RoadDecorationSpacing.MAX_SPACING, true),

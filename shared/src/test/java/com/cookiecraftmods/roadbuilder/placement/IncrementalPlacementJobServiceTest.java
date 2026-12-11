@@ -69,28 +69,36 @@ class IncrementalPlacementJobServiceTest {
         fixture.world.states.put(position(0), Blocks.TORCH.defaultBlockState());
         fixture.world.states.put(position(1), wetDecoration);
         fixture.world.states.put(position(2), Blocks.FARMLAND.defaultBlockState());
+        BlockPos nest = position(0).above(5);
+        fixture.world.states.put(nest, Blocks.BEE_NEST.defaultBlockState());
+        var blocks = new java.util.ArrayList<>(fixture.plan.blocks());
+        blocks.add(new PlannedBlock(nest, Blocks.AIR.defaultBlockState()));
+        var plan = BlockPlacementPlan.create(Level.OVERWORLD, blocks);
         IncrementalPlacementJobService service = new IncrementalPlacementJobService(1);
         ConstructionJob job = assertInstanceOf(IncrementalPlacementJobService.EnqueueResult.Queued.class,
-                service.enqueueIfExpensive(PLAYER_ID, OPERATION_ID, fixture.plan,
+                service.enqueueIfExpensive(PLAYER_ID, OPERATION_ID, plan,
                         Optional.of(RoadMaterializationOwner.segment(fixture.mutation.placedSegments().get(0).id())),
                         List.of(), fixture.mutation, fixture.world, fixture.ledger, fixture.graph, fixture.jobs)).job();
         job = RoadBuilderConstructionJobSavedData.load(Level.OVERWORLD,
                 fixture.jobs.save(new CompoundTag())).job(job.id()).orElseThrow();
         assertEquals(Blocks.TORCH.defaultBlockState(), job.transitions().get(0).beforeState());
         assertEquals(wetDecoration, job.transitions().get(1).beforeState());
+        assertTrue(job.transitions().stream().anyMatch(transition -> transition.position().equals(nest)
+                && transition.beforeState().is(Blocks.BEE_NEST)));
         // Neighbor updates can remove these decorations between queued batches.
         fixture.world.states.put(position(0), Blocks.AIR.defaultBlockState());
         fixture.world.states.put(position(1), Blocks.WATER.defaultBlockState());
-        for (int index = 0; index < 3; index++) {
+        for (int index = 0; index < plan.affectedBlockCount(); index++) {
             var result = service.tick(job, 1, fixture.world, fixture.ledger, fixture.graph);
             job = result.job();
-            if (index == 2) assertEquals(IncrementalPlacementJobService.TickOutcome.COMPLETED, result.outcome());
+            if (index == plan.affectedBlockCount() - 1) assertEquals(IncrementalPlacementJobService.TickOutcome.COMPLETED, result.outcome());
         }
         assertInstanceOf(PlacementRemovalResult.Success.class,
                 new PlacementRemovalService().remove(OPERATION_ID, RemovalMode.SAFE, fixture.world, fixture.ledger));
         assertEquals(Blocks.AIR.defaultBlockState(), fixture.world.blockState(position(0)));
         assertEquals(Blocks.WATER.defaultBlockState(), fixture.world.blockState(position(1)));
         assertEquals(Blocks.DIRT.defaultBlockState(), fixture.world.blockState(position(2)));
+        assertEquals(Blocks.AIR.defaultBlockState(), fixture.world.blockState(nest));
     }
 
     @Test
@@ -593,7 +601,12 @@ class IncrementalPlacementJobServiceTest {
 
         @Override
         public boolean hasBlockEntity(BlockPos position) {
-            return false;
+            return blockState(position).hasBlockEntity();
+        }
+
+        @Override
+        public boolean canClearBeeNest(BlockPos position, BlockState state) {
+            return state.is(Blocks.BEE_NEST);
         }
 
         @Override

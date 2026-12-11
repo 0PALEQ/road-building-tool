@@ -34,6 +34,7 @@ public final class RoadBuilderClientPreferencesLoader {
     private static final Set<String> V3_KEYS = withKey(V2_KEYS, "guideline_range");
     private static final Set<String> V4_KEYS = withKey(V3_KEYS, "street_lamps");
     private static final Set<String> V5_KEYS = withKey(withKey(V4_KEYS, "lamp_spacing"), "tree_spacing");
+    private static final Set<String> V6_KEYS = withKey(V5_KEYS, "lane_port_snap_range");
 
     private static Set<String> withKey(Set<String> keys, String key) {
         var extended = new java.util.HashSet<>(keys);
@@ -100,6 +101,7 @@ public final class RoadBuilderClientPreferencesLoader {
             case 3 -> V3_KEYS;
             case 4 -> V4_KEYS;
             case 5 -> V5_KEYS;
+            case 6 -> V6_KEYS;
             default -> throw new IllegalArgumentException("Unsupported client preference schema version " + schemaVersion);
         });
         return new RoadBuilderClientPreferences(
@@ -117,7 +119,8 @@ public final class RoadBuilderClientPreferencesLoader {
                         : number(root, "guideline_range"),
                 schemaVersion < 4 || bool(root, "street_lamps"),
                 schemaVersion < 5 ? RoadDecorationSpacing.DEFAULTS
-                        : new RoadDecorationSpacing(integer(root, "lamp_spacing"), integer(root, "tree_spacing"))
+                        : new RoadDecorationSpacing(integer(root, "lamp_spacing"), integer(root, "tree_spacing")),
+                number(root, schemaVersion < 6 ? "snap_range" : "lane_port_snap_range")
         );
     }
 
@@ -138,6 +141,7 @@ public final class RoadBuilderClientPreferencesLoader {
                 preferences.invertVerticalMouseDrag()
         );
         root.addProperty("snap_range", preferences.snapRange());
+        root.addProperty("lane_port_snap_range", preferences.lanePortSnapRange());
         root.addProperty(
                 "snap_grid_spacing",
                 preferences.snapGridSpacing()

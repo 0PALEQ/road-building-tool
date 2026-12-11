@@ -23,7 +23,7 @@ class RoadBuilderClientPreferencesLoaderTest {
         var edited = new RoadBuilderClientPreferences(
                 RoadBuilderClientPreferences.CURRENT_SCHEMA_VERSION,
                 false, true, false, 4.5, 2.0,
-                RoadSnapPriority.GRID_TANGENT_ANGLE, false, false, 320.0, false, new RoadDecorationSpacing(11, 24));
+                RoadSnapPriority.GRID_TANGENT_ANGLE, false, false, 320.0, false, new RoadDecorationSpacing(11, 24), 1.25);
 
         RoadBuilderClientPreferencesLoader.save(path, edited);
 
@@ -70,11 +70,12 @@ class RoadBuilderClientPreferencesLoaderTest {
         assertFalse(preferences.invertHorizontalMouseDrag());
         assertFalse(preferences.invertVerticalMouseDrag());
         assertEquals(4.0, preferences.snapRange());
+        assertEquals(4.0, preferences.lanePortSnapRange());
         assertEquals(2.0, preferences.snapGridSpacing());
         assertFalse(preferences.snapTangentEnabled());
         assertEquals(150.0, preferences.guidelineRange());
         String upgraded = Files.readString(path);
-        assertTrue(upgraded.contains("\"schema_version\": 5"));
+        assertTrue(upgraded.contains("\"schema_version\": 6"));
         assertTrue(upgraded.contains("\"guideline_range\": 150.0"));
         assertTrue(preferences.streetLamps());
         assertEquals(RoadDecorationSpacing.DEFAULTS, preferences.decorationSpacing());

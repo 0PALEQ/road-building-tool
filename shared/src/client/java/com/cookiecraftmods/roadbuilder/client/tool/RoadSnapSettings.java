@@ -8,7 +8,8 @@ public record RoadSnapSettings(
         RoadSnapPriority priority,
         boolean gridEnabled,
         boolean tangentEnabled,
-        double guidelineRange
+        double guidelineRange,
+        double lanePortRange
 ) {
     public static final double MIN_RANGE = 0.25;
     public static final double MAX_RANGE = 16.0;
@@ -43,11 +44,19 @@ public record RoadSnapSettings(
         );
     }
 
+    public RoadSnapSettings(double range, double gridSpacing, RoadSnapPriority priority,
+            boolean gridEnabled, boolean tangentEnabled, double guidelineRange) {
+        this(range, gridSpacing, priority, gridEnabled, tangentEnabled, guidelineRange, range);
+    }
+
     public RoadSnapSettings {
         if (!Double.isFinite(range) || range < MIN_RANGE || range > MAX_RANGE) {
             throw new IllegalArgumentException(
                     "snap range must be between 0.25 and 16"
             );
+        }
+        if (!Double.isFinite(lanePortRange) || lanePortRange < MIN_RANGE || lanePortRange > MAX_RANGE) {
+            throw new IllegalArgumentException("lane port snap range must be between 0.25 and 16");
         }
         if (!Double.isFinite(gridSpacing)
                 || gridSpacing < MIN_GRID_SPACING

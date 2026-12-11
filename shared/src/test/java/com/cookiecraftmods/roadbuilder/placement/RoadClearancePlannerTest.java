@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -125,6 +126,57 @@ class RoadClearancePlannerTest {
         assertTrue(!removed.contains(building));
         assertTrue(!removed.contains(water));
         assertTrue(!removed.contains(neighboringTree));
+    }
+
+    @Test
+    void clearsTrunksDownToTheGroundOnTheLowerSideOfTheRoad() {
+        BlockPos road = new BlockPos(0, 64, 0);
+        var surface = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(road, Blocks.GRAY_CONCRETE.defaultBlockState())));
+        MapWorld world = new MapWorld();
+        BlockPos trunk = road.offset(3, -5, 0);
+        for (int height = 0; height <= 6; height++) {
+            world.states.put(trunk.above(height), Blocks.OAK_LOG.defaultBlockState());
+        }
+        world.states.put(trunk.above(7), Blocks.OAK_LEAVES.defaultBlockState());
+        world.states.put(trunk.below(), Blocks.DIRT.defaultBlockState());
+        BlockPos stump = road.offset(-3, -3, 0);
+        world.states.put(stump, Blocks.BIRCH_LOG.defaultBlockState());
+
+        var result = assertInstanceOf(BlockPlanResult.Success.class,
+                new RoadClearancePlanner().addClearance(surface, world, 100)).plan();
+        for (int height = 0; height <= 7; height++) {
+            assertTrue(result.positions().contains(trunk.above(height)));
+        }
+        assertTrue(result.positions().contains(stump));
+        assertFalse(result.positions().contains(trunk.below()));
+    }
+
+    @Test
+    void keepsLeavesSupportedByANeighboringTrunkOutsideTheMargin() {
+        BlockPos road = new BlockPos(0, 64, 0);
+        var surface = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(road, Blocks.GRAY_CONCRETE.defaultBlockState())));
+        MapWorld world = new MapWorld();
+        BlockPos trunk = road.offset(3, 1, 0);
+        BlockPos neighboringTrunk = road.offset(7, 1, 0);
+        world.states.put(trunk, Blocks.OAK_LOG.defaultBlockState());
+        world.states.put(trunk.below(), Blocks.OAK_LOG.defaultBlockState());
+        world.states.put(neighboringTrunk, Blocks.OAK_LOG.defaultBlockState());
+        for (int x = 3; x <= 8; x++) {
+            world.states.put(road.offset(x, 2, 0), Blocks.OAK_LEAVES.defaultBlockState());
+        }
+        BlockPos unsupportedLeaf = road.offset(4, 0, 0);
+        world.states.put(unsupportedLeaf, Blocks.OAK_LEAVES.defaultBlockState());
+
+        var result = assertInstanceOf(BlockPlanResult.Success.class,
+                new RoadClearancePlanner().addClearance(surface, world, 100)).plan();
+        assertTrue(result.positions().contains(trunk));
+        assertTrue(result.positions().contains(trunk.above()));
+        assertTrue(result.positions().contains(unsupportedLeaf));
+        assertFalse(result.positions().contains(road.offset(5, 2, 0)));
+        assertFalse(result.positions().contains(neighboringTrunk.above()));
+        assertFalse(result.positions().contains(neighboringTrunk));
     }
 
     @Test

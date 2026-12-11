@@ -13,6 +13,10 @@ public final class RoadGuiDrawing {
     private RoadGuiDrawing() {
     }
 
+    static void batchFills(GuiGraphics graphics, Runnable draw) {
+        graphics.drawManaged(draw);
+    }
+
     static void texture(GuiGraphics graphics, ResourceLocation texture, int x, int y,
                         int width, int height, int textureWidth, int textureHeight) {
         graphics.blit(texture, x, y, width, height, 0.0F, 0.0F,

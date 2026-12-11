@@ -1,8 +1,15 @@
 package com.cookiecraftmods.roadbuilder.persistence;
 
+import com.cookiecraftmods.roadbuilder.network.RoadGraphDelta;
+import com.cookiecraftmods.roadbuilder.network.RoadSegmentId;
 import com.cookiecraftmods.roadbuilder.placement.ConstructionJob;
 import com.cookiecraftmods.roadbuilder.placement.ConstructionJobAction;
 import com.cookiecraftmods.roadbuilder.placement.ConstructionJobBlockTransition;
+import com.cookiecraftmods.roadbuilder.placement.IncrementalPlacementMetadata;
+import com.cookiecraftmods.roadbuilder.placement.MaterializationPartition;
+import com.cookiecraftmods.roadbuilder.placement.OperationMaterializationRepartition;
+import com.cookiecraftmods.roadbuilder.placement.PlacementOperationId;
+import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationOwner;
 import com.cookiecraftmods.roadbuilder.test.MinecraftBootstrap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
@@ -12,6 +19,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -45,6 +54,34 @@ class RoadBuilderConstructionJobSavedDataTest {
         assertEquals(List.of(applying), restored.jobs());
         assertEquals(applying, restored.job(JOB_ID).orElseThrow());
         assertEquals(saved, restored.save(new CompoundTag()));
+    }
+
+    @Test
+    void roundTripsOwnershipPatchesInQueuedPlacement() {
+        var oldPosition = new BlockPos(4, 70, 1);
+        var newPosition = new BlockPos(5, 70, 1);
+        var upperOwner = RoadMaterializationOwner.segment(RoadSegmentId.create());
+        var patch = new MaterializationPartition(
+                PlacementOperationId.create(), upperOwner, List.of(newPosition), List.of(oldPosition));
+        var leftover = oldPosition.north();
+        var cleanup = new MaterializationPartition(PlacementOperationId.create(),
+                RoadMaterializationOwner.segment(RoadSegmentId.create()), List.of(), List.of(leftover));
+        var delta = new RoadGraphDelta(Level.OVERWORLD, 0, 1,
+                Map.of(), List.of(), Map.of(), List.of(), Map.of(), List.of(), Map.of(), List.of());
+        var metadata = new IncrementalPlacementMetadata(Optional.empty(),
+                List.of(new OperationMaterializationRepartition(new PlacementOperationId(JOB_ID), List.of(patch, cleanup))),
+                delta);
+        var job = ConstructionJob.preparedPlacement(JOB_ID, PLAYER_ID, List.of(
+                new ConstructionJobBlockTransition(oldPosition, Blocks.STONE_BRICKS.defaultBlockState(),
+                        Blocks.AIR.defaultBlockState()),
+                new ConstructionJobBlockTransition(newPosition, Blocks.AIR.defaultBlockState(),
+                        Blocks.STONE_BRICKS.defaultBlockState()),
+                new ConstructionJobBlockTransition(leftover, Blocks.GRAY_CONCRETE.defaultBlockState(),
+                        Blocks.AIR.defaultBlockState())), metadata);
+        var data = RoadBuilderConstructionJobSavedData.create(Level.OVERWORLD);
+        data.add(job);
+        var restored = RoadBuilderConstructionJobSavedData.load(Level.OVERWORLD, data.save(new CompoundTag()));
+        assertEquals(job, restored.job(JOB_ID).orElseThrow());
     }
 
     @Test

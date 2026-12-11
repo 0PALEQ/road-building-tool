@@ -54,7 +54,7 @@ public final class RoadTransitionPlanPreparer {
         RoadStructurePlanner structurePlanner = new RoadStructurePlanner();
         surfacePlan = structurePlanner.prepareStructureSurface(
                 surfacePlan, structureSpans, world, protectedPosition);
-        BlockPlanResult structures = structurePlanner.addStructures(
+        BlockPlanResult structures = structurePlanner.addJunctionStructures(
                 surfacePlan,
                 world,
                 structureSpans,

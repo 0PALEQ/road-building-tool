@@ -676,6 +676,58 @@ class RoadStructurePlannerTest {
         assertFalse(approachPlan.positions().contains(new BlockPos(30, 65, 4)));
     }
 
+    @Test
+    void junctionPavementDisplacesApproachRailingsAndReservesHeadroom() {
+        var junctionFloor = new BlockPos(10, 64, 10);
+        var outerFloor = junctionFloor.east(3);
+        var asphalt = Blocks.GRAY_CONCRETE.defaultBlockState();
+        var bars = Blocks.IRON_BARS.defaultBlockState();
+        var cap = Blocks.IRON_TRAPDOOR.defaultBlockState();
+        var surfaces = BlockPlacementPlan.create(Level.OVERWORLD, List.of(new PlannedBlock(junctionFloor, asphalt)));
+        var approach = BlockPlacementPlan.create(Level.OVERWORLD, List.of(
+                new PlannedBlock(junctionFloor, asphalt), new PlannedBlock(outerFloor, asphalt),
+                new PlannedBlock(junctionFloor.above(), bars), new PlannedBlock(junctionFloor.above(2), cap),
+                new PlannedBlock(outerFloor.above(), bars), new PlannedBlock(outerFloor.above(2), cap)));
+        var overhangingBranch = new RoadDecoration(outerFloor.north(), List.of(
+                new PlannedBlock(junctionFloor.above(4), Blocks.OAK_LEAVES.defaultBlockState())));
+        var planned = new RoadMaterializationPlanner.PlannedRoads(new BlockPlanResult.Success(approach),
+                Set.of(), List.of(overhangingBranch), null);
+        var combined = success(planned.withDecorations(List.of(surfaces), ConstructionLimits.defaults()));
+        assertFalse(combined.positions().contains(junctionFloor.above()));
+        assertFalse(combined.positions().contains(junctionFloor.above(2)));
+        assertFalse(combined.positions().contains(junctionFloor.above(4)));
+        assertBlock(combined, outerFloor.above(), Blocks.IRON_BARS);
+        assertBlock(combined, outerFloor.above(2), Blocks.IRON_TRAPDOOR);
+
+        var world = new MapWorld(64);
+        world.states.put(junctionFloor.above(), bars);
+        world.states.put(junctionFloor.above(2), cap);
+        var rebuilt = success(new RoadStructurePlanner().addJunctionStructures(
+                surfaces, world, List.of(), world.states::containsKey, 1000));
+        assertBlock(rebuilt, junctionFloor.above(), Blocks.AIR);
+        assertBlock(rebuilt, junctionFloor.above(2), Blocks.AIR);
+    }
+
+    @Test
+    void decorationCannotStandOnOrHangLowOverAVehicleLane() {
+        var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 7, asphalt);
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 64, 10.5), new RoadPoint(30.5, 64, 10.5));
+        var segment = lampSegment(List.of(pavement), geometry, RoadStructureSettings.BASIC);
+        var centre = new BlockPos(15, 64, 10);
+        var edge = centre.south(2);
+        var surface = BlockPlacementPlan.create(Level.OVERWORLD, List.of(
+                new PlannedBlock(centre, Blocks.GRAY_CONCRETE.defaultBlockState()),
+                new PlannedBlock(edge, Blocks.GRAY_CONCRETE.defaultBlockState())));
+        var placement = new RoadDecorationPlacement(surface, surface, new MapWorld(64), ignored -> false,
+                List.of(RoadStructurePlanner.StructureSpan.forSegment(segment)));
+        var post = new PlannedBlock(BlockPos.ZERO, Blocks.NETHER_BRICK_FENCE.defaultBlockState());
+        var branch = new PlannedBlock(new BlockPos(0, 1, -2), Blocks.OAK_LEAVES.defaultBlockState());
+        assertTrue(placement.place(centre, List.of(post), Rotation.NONE, Set.of()) == null);
+        assertTrue(placement.place(edge, List.of(post, branch), Rotation.NONE, Set.of()) == null);
+        assertTrue(placement.place(edge, List.of(post), Rotation.NONE, Set.of()) != null);
+    }
+
     private static BlockPlacementPlan lampRoad(List<RoadSurfaceBand> bands,
             ReferenceGeometry geometry, RoadStructureSettings structure, int groundY) {
         return success(new RoadMaterializationPlanner().plan(
@@ -1671,6 +1723,31 @@ class RoadStructurePlannerTest {
     }
 
     @Test
+    void removesTheCapWhenTheNewSurfaceReplacesTheExistingRailingBars() {
+        var world = new MapWorld(80);
+        BlockPos floor = new BlockPos(0, 82, 0);
+        BlockPos cap = floor.above();
+        BlockPos adjacentRail = floor.north();
+        for (BlockPos rail : List.of(floor, adjacentRail)) {
+            world.states.put(rail.below(), Blocks.SMOOTH_STONE.defaultBlockState());
+            world.states.put(rail, Blocks.IRON_BARS.defaultBlockState());
+            world.states.put(rail.above(), Blocks.IRON_TRAPDOOR.defaultBlockState());
+        }
+        var owned = Set.copyOf(world.states.keySet());
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 82, 0.5), new RoadPoint(4.5, 82, 0.5));
+        var span = new RoadStructurePlanner.StructureSpan(geometry, 1, List.of(), RoadStructureSettings.BASIC, null);
+        var planner = new RoadStructurePlanner();
+        var built = success(planner.addStructures(surface(82, 1, 5), world, List.of(span), owned::contains, 1000));
+        assertBlock(built, floor, Blocks.GRAY_CONCRETE);
+        assertBlock(built, cap, Blocks.AIR);
+        assertFalse(built.positions().contains(adjacentRail.above()));
+
+        world.states.put(floor, Blocks.GRAY_CONCRETE.defaultBlockState());
+        assertEquals(new BlockPlanResult.Failure(BlockPlanFailureCode.EXCAVATION_OBSTRUCTED),
+                planner.addStructures(surface(82, 1, 5), world, List.of(span), owned::contains, 1000));
+    }
+
+    @Test
     void basicRoadDoesNotObstructAnExistingRoadWhenTheNewSurfaceIsTooLow() {
         int roadY = 69;
         var crossing = new BlockPos(2, 64, 1);
@@ -1682,6 +1759,284 @@ class RoadStructurePlannerTest {
         assertEquals(new BlockPlanResult.Failure(BlockPlanFailureCode.EXCAVATION_OBSTRUCTED),
                 new RoadStructurePlanner().addStructures(surface(roadY, 3, 5), world, List.of(span),
                         crossing::equals, 10_000));
+    }
+
+    @Test
+    void replacementTransitionClearanceKeepsTheNewRoadSurface() {
+        var world = new MapWorld(63);
+        var limits = new ConstructionLimits(512, 10_000);
+        var pavement = MinecraftIds.id("minecraft", "gray_concrete");
+        var replacement = lampSegment(List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, pavement)),
+                new StraightGeometry(new RoadPoint(0.5, 64, 0.5), new RoadPoint(20.5, 64, 0.5)),
+                RoadStructureSettings.BASIC.withStreetLamps(false));
+        BlockPos pavementPosition = new BlockPos(4, 64, 0);
+        world.states.put(pavementPosition, Blocks.OAK_LEAVES.defaultBlockState());
+        var planned = new RoadMaterializationPlanner().planRoadsForJunctions(
+                Level.OVERWORLD, List.of(replacement), world, pos -> false, limits);
+        assertBlock(success(planned.result()), pavementPosition, Blocks.GRAY_CONCRETE);
+        var transitionSurface = BlockPlacementPlan.create(Level.OVERWORLD, List.of(
+                new PlannedBlock(pavementPosition.offset(0, 0, 2), Blocks.GRAY_CONCRETE.defaultBlockState())));
+        var node = new com.cookiecraftmods.roadbuilder.network.RoadNode(
+                replacement.startNodeId(), replacement.referenceGeometry().start());
+        var preparer = new RoadTransitionPlanPreparer();
+        var unprotected = success(preparer.complete(transitionSurface, node, List.of(replacement),
+                world, pos -> false, limits));
+        assertBlock(unprotected, pavementPosition, Blocks.AIR);
+        var protectedTransition = success(preparer.complete(transitionSurface, node, List.of(replacement),
+                world, planned.protectedPositions()::contains, limits));
+        assertFalse(protectedTransition.positions().contains(pavementPosition));
+    }
+
+    @Test
+    void lowerRoadRelocatesTheExistingPierAndKeepsItOwnedByTheViaduct() {
+        var world = new MapWorld(64);
+        var limits = new ConstructionLimits(512, 100_000);
+        var ledger = new PlacementOwnershipLedger(Level.OVERWORLD);
+        var builder = new RoadMaterializationPlanner();
+        var committer = new BlockPlanCommitter();
+        var pavement = MinecraftIds.id("minecraft", "gray_concrete");
+        var viaduct = new RoadStructureSettings(RoadStructureSettings.Type.VIADUCT, false,
+                RoadStructureSettings.QuaySide.NONE, false);
+        var upper = lampSegment(List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 7, pavement)),
+                new StraightGeometry(new RoadPoint(0.5, 76, 0.5), new RoadPoint(44.5, 76, 0.5)), viaduct);
+        var upperOwner = RoadMaterializationOwner.segment(upper.id());
+        var upperId = committer.nextOperationId();
+        var upperPlan = success(builder.plan(Level.OVERWORLD, List.of(upper), world, pos -> false, limits));
+        assertInstanceOf(PlacementCommitResult.Success.class,
+                committer.commit(upperId, upperOwner, upperPlan, world, ledger));
+        var snapshot = new RoadGraphSnapshot(Level.OVERWORLD, 1, Map.of(), Map.of(),
+                Map.of(upper.id(), upper), Map.of(), Map.of());
+        var view = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), snapshot)
+                .withPierRelocation();
+
+        var lower = lampSegment(List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, pavement)),
+                new StraightGeometry(new RoadPoint(22.5, 66, -13.5), new RoadPoint(22.5, 66, 14.5)),
+                RoadStructureSettings.BASIC.withStreetLamps(false));
+        BlockPos crossing = new BlockPos(22, 66, 0);
+        assertTrue(world.blockState(crossing).is(Blocks.STONE_BRICKS));
+        var planned = builder.planRoadsForJunctions(Level.OVERWORLD, List.of(lower),
+                view, view::isMaterializedRoadPosition, limits);
+        var relocation = planned.relocatePiers(success(planned.result()), limits);
+        var plan = success(relocation.result());
+        assertEquals(1, relocation.patches().size());
+        var patch = relocation.patches().get(0);
+        assertEquals(upperId, patch.operationId());
+        assertTrue(patch.removedPositions().contains(crossing));
+        assertFalse(patch.positions().stream().anyMatch(pos ->
+                Math.abs(pos.getX() - crossing.getX()) <= 1 && pos.getY() >= 66 && pos.getY() <= 71));
+        assertBlock(plan, crossing, Blocks.GRAY_CONCRETE);
+        assertBlock(plan, crossing.above(), Blocks.AIR);
+
+        var lowerId = committer.nextOperationId();
+        var lowerOwner = RoadMaterializationOwner.segment(lower.id());
+        assertInstanceOf(PlacementCommitResult.Success.class, committer.commit(lowerId, plan, world, ledger));
+        ledger.publishNetworkRepartitions(List.of(new OperationMaterializationRepartition(lowerId, List.of(
+                new MaterializationPartition(lowerId, lowerOwner, success(planned.result()).positions()), patch))));
+        assertTrue(ledger.operation(upperOwner).orElseThrow().positions().containsAll(patch.positions()));
+        assertFalse(ledger.operation(upperOwner).orElseThrow().positions().contains(crossing));
+        assertTrue(ledger.operation(lowerOwner).orElseThrow().positions().contains(crossing));
+    }
+
+    @Test
+    void aProposedApproachDoesNotMakeTheTerrainBelowLookLikeAnExistingRoad() {
+        var world = new MapWorld(77);
+        var ground = new BlockPos(0, 77, 0);
+        var surface = ground.above(4);
+        var ledger = new PlacementOwnershipLedger(Level.OVERWORLD);
+        var view = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of());
+        var result = RoadStructurePlanner.groundBelow(surface, view, ground::equals, new HashMap<>());
+        assertEquals(ground, result.position());
+        assertFalse(result.roadSurface());
+
+        var committer = new BlockPlanCommitter();
+        var plan = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(ground, Blocks.GRAY_CONCRETE.defaultBlockState())));
+        assertInstanceOf(PlacementCommitResult.Success.class, committer.commit(
+                committer.nextOperationId(), RoadMaterializationOwner.segment(RoadSegmentId.create()),
+                plan, world, ledger));
+        assertTrue(RoadStructurePlanner.groundBelow(surface, view, ground::equals, new HashMap<>()).roadSurface());
+    }
+
+    @Test
+    void updatingAnExistingJunctionKeepsItsOwnHistoryForDemolition() {
+        var world = new MapWorld(64);
+        var ledger = new PlacementOwnershipLedger(Level.OVERWORLD);
+        var committer = new BlockPlanCommitter();
+        var limits = new ConstructionLimits(512, 10_000);
+        var segment = lampSegment(List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3,
+                        MinecraftIds.id("minecraft", "gray_concrete"))),
+                new StraightGeometry(new RoadPoint(0.5, 65, 0.5), new RoadPoint(16.5, 65, 0.5)),
+                RoadStructureSettings.BASIC);
+        var oldJunctionId = committer.nextOperationId();
+        var node = segment.endNodeId();
+        var junctionOwner = RoadMaterializationOwner.node(node);
+        var obsolete = new BlockPos(17, 65, 7);
+        var kept = obsolete.north();
+        var added = kept.north();
+        var stone = Blocks.STONE.defaultBlockState();
+        var pavement = Blocks.GRAY_CONCRETE.defaultBlockState();
+        var oldPlan = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(kept, stone), new PlannedBlock(obsolete, stone)));
+        assertInstanceOf(PlacementCommitResult.Success.class,
+                committer.commit(oldJunctionId, junctionOwner, oldPlan, world, ledger));
+        var oldOperation = ledger.operation(junctionOwner).orElseThrow();
+
+        var junctionPlan = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(kept, pavement), new PlannedBlock(added, pavement)));
+        var road = new BlockPos(7, 65, 0);
+        var overlay = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(road, pavement), new PlannedBlock(kept, pavement),
+                        new PlannedBlock(added, pavement)));
+        var overlayId = committer.nextOperationId();
+        assertInstanceOf(PlacementCommitResult.Success.class, committer.commit(overlayId, overlay, world, ledger));
+        var retained = PlacementOperation.create(overlayId, Level.OVERWORLD, List.of(road, kept, added));
+        var repartition = new RoadMaterializationRepartitioner(limits).prepare(retained, List.of(segment),
+                Level.OVERWORLD, Map.of(node, junctionPlan), Map.of(node, oldOperation));
+        ledger.publishNetworkRepartitions(List.of(repartition));
+
+        assertEquals(stone, world.blockState(obsolete));
+        assertEquals(Set.of(kept, added, obsolete), Set.copyOf(ledger.operation(junctionOwner).orElseThrow().positions()));
+        assertEquals(List.of(road), ledger.operation(RoadMaterializationOwner.segment(segment.id())).orElseThrow().positions());
+        assertInstanceOf(PlacementRemovalResult.Success.class,
+                new PlacementRemovalService().remove(oldJunctionId, RemovalMode.SAFE, world, ledger));
+        assertTrue(world.blockState(kept).isAir());
+        assertTrue(world.blockState(added).isAir());
+        assertTrue(world.blockState(obsolete).isAir());
+        assertTrue(ledger.stack(obsolete).isEmpty());
+        assertTrue(ledger.stack(kept).isEmpty());
+        assertTrue(ledger.stack(added).isEmpty());
+        assertEquals(pavement, world.blockState(road));
+    }
+
+    @Test
+    void solidBaseOutsideTheRasterizedSurfaceDoesNotCountAsALowerRoad() {
+        var world = new MapWorld(63);
+        var base = new BlockPos(10, 66, 4);
+        var pavement = Blocks.GRAY_CONCRETE.defaultBlockState();
+        var cap = Blocks.POLISHED_ANDESITE.defaultBlockState();
+        var solidBase = new RoadStructureSettings(RoadStructureSettings.Type.SOLID_BASE, false,
+                RoadStructureSettings.QuaySide.NONE);
+        var upper = lampSegment(List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3,
+                        MinecraftIds.id("minecraft", "gray_concrete"))),
+                new StraightGeometry(new RoadPoint(0.5, 69, 0.5), new RoadPoint(22.5, 69, 0.5)), solidBase);
+        var ledger = new PlacementOwnershipLedger(Level.OVERWORLD);
+        var committer = new BlockPlanCommitter();
+        assertInstanceOf(PlacementCommitResult.Success.class, committer.commit(
+                committer.nextOperationId(), RoadMaterializationOwner.segment(upper.id()),
+                BlockPlacementPlan.create(Level.OVERWORLD, List.of(new PlannedBlock(base, pavement),
+                        new PlannedBlock(base.above(), cap))), world, ledger));
+        var snapshot = new RoadGraphSnapshot(Level.OVERWORLD, 1, Map.of(), Map.of(),
+                Map.of(upper.id(), upper), Map.of(), Map.of());
+        var view = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), snapshot);
+        assertFalse(view.hasKnownRoadSurface(base));
+        assertTrue(view.isSolidBaseFoundation(base));
+        assertFalse(view.isSolidBaseFoundation(base.above()));
+        assertFalse(RoadStructurePlanner.groundBelow(base.above(), view, view::isMaterializedRoadPosition,
+                new HashMap<>()).roadSurface());
+    }
+
+    @Test
+    void aLowerJunctionApproachKeepsTheSupportedShoulderOfTheConnectedRoad() {
+        var world = new MapWorld(63);
+        var pavement = Blocks.GRAY_CONCRETE.defaultBlockState();
+        var upper = lampSegment(List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 7,
+                        MinecraftIds.id("minecraft", "gray_concrete"))),
+                new StraightGeometry(new RoadPoint(-20.5, 65, 0.5), new RoadPoint(0.5, 65, 0.5)),
+                RoadStructureSettings.BASIC);
+        var shoulder = new BlockPos(-5, 65, 3);
+        var floor = shoulder.below();
+        var ledger = new PlacementOwnershipLedger(Level.OVERWORLD);
+        var committer = new BlockPlanCommitter();
+        assertInstanceOf(PlacementCommitResult.Success.class, committer.commit(
+                committer.nextOperationId(), RoadMaterializationOwner.segment(upper.id()),
+                BlockPlacementPlan.create(Level.OVERWORLD, List.of(new PlannedBlock(shoulder, pavement),
+                        new PlannedBlock(floor, Blocks.DIRT.defaultBlockState()))), world, ledger));
+        var snapshot = new RoadGraphSnapshot(Level.OVERWORLD, 1, Map.of(), Map.of(),
+                Map.of(upper.id(), upper), Map.of(), Map.of());
+        var approach = RoadSegment.path(RoadSegmentId.create(), RoadId.create(), upper.endNodeId(), RoadNodeId.create(),
+                new StraightGeometry(upper.referenceGeometry().end(), new RoadPoint(-5.5, 64, 15.5)),
+                upper.presetId(), upper.presetRevision(), upper.presetSnapshot(),
+                upper.trafficHandedness(), List.of(RoadLaneId.create()));
+        var worldView = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), snapshot);
+        var plan = BlockPlacementPlan.create(Level.OVERWORLD, List.of(new PlannedBlock(floor, pavement)));
+        var planner = new SunkenRoadPlanner();
+        assertInstanceOf(BlockPlanResult.Failure.class, planner.excavate(plan, Set.of(floor), worldView,
+                worldView::isMaterializedRoadPosition, 100));
+
+        var junctionView = worldView.withJunctionPlanning(List.of(approach), List.of());
+        var connected = success(planner.excavate(plan, Set.of(floor), junctionView,
+                junctionView::isMaterializedRoadPosition, 100));
+        assertFalse(connected.positions().contains(shoulder));
+    }
+
+    @Test
+    void rebuildingThroughLegacyJunctionSurfaceDoesNotRestoreItOnTheNextDemolition() {
+        var world = new MapWorld(63);
+        var ledger = new PlacementOwnershipLedger(Level.OVERWORLD);
+        var committer = new BlockPlanCommitter();
+        var pavement = Blocks.GRAY_CONCRETE.defaultBlockState();
+        var median = Blocks.PODZOL.defaultBlockState();
+        var railing = Blocks.SMOOTH_STONE.defaultBlockState();
+        var eastbound = lampSegment(List.of(
+                        new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, MinecraftIds.id("minecraft", "gray_concrete")),
+                        new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 1, MinecraftIds.id("minecraft", "podzol")),
+                        new RoadSurfaceBand(RoadSurfaceRole.RAILING, 1, MinecraftIds.id("minecraft", "smooth_stone"))),
+                new StraightGeometry(new RoadPoint(-24.5, 65, 0.5), new RoadPoint(0.5, 65, 0.5)),
+                RoadStructureSettings.BASIC);
+        var junctionId = eastbound.endNodeId();
+        var northbound = RoadSegment.path(RoadSegmentId.create(), RoadId.create(), junctionId, RoadNodeId.create(),
+                new StraightGeometry(new RoadPoint(0.5, 65, 0.5), new RoadPoint(0.5, 65, -24.5)),
+                eastbound.presetId(), eastbound.presetRevision(), eastbound.presetSnapshot(),
+                eastbound.trafficHandedness(), List.of(RoadLaneId.create()));
+        var snapshot = new RoadGraphSnapshot(Level.OVERWORLD, 1, Map.of(),
+                Map.of(junctionId, new com.cookiecraftmods.roadbuilder.network.RoadNode(
+                        junctionId, eastbound.referenceGeometry().end())),
+                Map.of(eastbound.id(), eastbound, northbound.id(), northbound), Map.of(), Map.of());
+        var liveRoad = new BlockPos(-12, 65, 0);
+        var leftover = new BlockPos(12, 65, 12);
+        var otherLeftover = leftover.south();
+        var roadOwner = RoadMaterializationOwner.segment(eastbound.id());
+        assertInstanceOf(PlacementCommitResult.Success.class, committer.commit(
+                committer.nextOperationId(), roadOwner, BlockPlacementPlan.create(Level.OVERWORLD,
+                        List.of(new PlannedBlock(liveRoad, pavement), new PlannedBlock(leftover, median),
+                                new PlannedBlock(otherLeftover, railing))),
+                world, ledger));
+        assertInstanceOf(PlacementCommitResult.Success.class, committer.commit(
+                committer.nextOperationId(), RoadMaterializationOwner.node(junctionId),
+                BlockPlacementPlan.create(Level.OVERWORLD, List.of(new PlannedBlock(BlockPos.ZERO.above(65), pavement))),
+                world, ledger));
+        var replacement = lampSegment(List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3,
+                        MinecraftIds.id("minecraft", "gray_concrete"))),
+                new StraightGeometry(new RoadPoint(12.5, 64, 6.5), new RoadPoint(12.5, 64, 20.5)),
+                RoadStructureSettings.BASIC);
+        var mutation = new com.cookiecraftmods.roadbuilder.network.PreparedRoadNetworkMutation(1,
+                new com.cookiecraftmods.roadbuilder.network.Road(replacement.roadId(), replacement.trafficHandedness()),
+                true, List.of(), List.of(), List.of(replacement), List.of(), List.of());
+        var view = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), snapshot)
+                .withJunctionPlanning(mutation);
+        var replacementFloor = leftover.below();
+        var plan = success(new SunkenRoadPlanner().excavate(BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(replacementFloor, pavement), new PlannedBlock(otherLeftover.below(), pavement))),
+                Set.of(replacementFloor, otherLeftover.below()), view, view::isMaterializedRoadPosition, 100));
+        assertBlock(plan, leftover, Blocks.AIR);
+        assertBlock(plan, otherLeftover, Blocks.AIR);
+        assertFalse(view.recoverLegacyJunctionSurface(liveRoad, pavement));
+        var newId = committer.nextOperationId();
+        assertInstanceOf(PlacementCommitResult.Success.class, committer.commit(newId, plan, world, ledger));
+        var partitions = new ArrayList<>(view.releaseRecoveredSurface(plan, List.of()));
+        assertEquals(1, partitions.size());
+        assertTrue(partitions.get(0).positions().isEmpty());
+        partitions.add(new MaterializationPartition(newId, RoadMaterializationOwner.segment(replacement.id()),
+                plan.positions()));
+        ledger.publishNetworkRepartitions(List.of(new OperationMaterializationRepartition(newId, partitions)));
+        assertEquals(List.of(liveRoad), ledger.operation(roadOwner).orElseThrow().positions());
+        assertInstanceOf(PlacementRemovalResult.Success.class,
+                new PlacementRemovalService().remove(newId, RemovalMode.SAFE, world, ledger));
+        assertTrue(world.blockState(leftover).isAir());
+        assertTrue(ledger.stack(leftover).isEmpty());
+        assertTrue(world.blockState(otherLeftover).isAir());
+        assertTrue(ledger.stack(otherLeftover).isEmpty());
+        assertEquals(pavement, world.blockState(liveRoad));
     }
 
     @Test

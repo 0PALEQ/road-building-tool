@@ -50,7 +50,7 @@ public final class StraightRoadIntersectionMaterializer {
     private static final double PARALLEL_TOLERANCE = 1.0e-6;
     private static final double MINIMUM_DISTINCT_AXIS_CROSS =
             Math.sin(Math.toRadians(10.0));
-    private static final double MAXIMUM_LOCAL_FOOTPRINT_RADIUS = 32.0;
+    static final double MAXIMUM_LOCAL_FOOTPRINT_RADIUS = 32.0;
     private static final double MAXIMUM_FORK_FOOTPRINT_RADIUS = 12.0;
     private static final double FOOTPRINT_TOLERANCE = 1.0e-9;
     private static final double BLOCK_CELL_RADIUS = Math.sqrt(0.5);

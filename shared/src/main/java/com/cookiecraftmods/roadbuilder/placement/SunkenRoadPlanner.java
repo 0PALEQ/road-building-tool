@@ -85,6 +85,7 @@ public final class SunkenRoadPlanner {
             int highest = world.highestBlockY(floor.getX(), floor.getZ());
             int wallTop = floorY;
             if (roadColumn && world.blockState(floor).is(wallMaterial) && existingRoad.test(floor)) {
+                var materialized = world instanceof MaterializationRebuildWorld view ? view : null;
                 for (int[] direction : DIRECTIONS) {
                     BlockPos neighbor = floor.offset(direction[0], 0, direction[1]);
                     var neighborState = world.blockState(neighbor);
@@ -94,12 +95,14 @@ public final class SunkenRoadPlanner {
                         // Open a short roadside wall where the new pavement meets the old lane.
                         // A taller solid stack could carry another road and remains protected.
                         int limit = floorY + RoadTunnelPlanner.FREE_HEIGHT;
+                        boolean tunnelOpening = materialized != null && materialized.isTunnelWallOpening(floor, neighbor);
                         int y = floorY + 1;
                         for (; y <= highest && y <= limit; y++) {
                             BlockPos wall = floor.above(y - floorY);
-                            if (!world.blockState(wall).is(wallMaterial) || !existingRoad.test(wall)) break;
+                            if (!world.blockState(wall).is(wallMaterial) || !existingRoad.test(wall)
+                                    || (tunnelOpening && !materialized.sharesRoadMaterialization(floor, wall))) break;
                         }
-                        if (y <= limit || y > highest) wallTop = y - 1;
+                        if (tunnelOpening || y <= limit || y > highest) wallTop = y - 1;
                         break;
                     }
                 }
@@ -108,24 +111,39 @@ public final class SunkenRoadPlanner {
                 BlockPos position = new BlockPos(floor.getX(), y, floor.getZ());
                 var state = world.blockState(position);
                 if (state.isAir()) continue;
+                if (roadColumn && y - floorY <= RoadOverpassPlanner.MINIMUM_FREE_HEIGHT
+                        && world instanceof MaterializationRebuildWorld materialized
+                        && materialized.canRelocatePier(position)) continue;
                 PlannedBlock planned = targets.get(position);
                 // Junction rebuilding already plans which old surface blocks to
                 // keep or clear, including slab companions above the new floor.
                 // Protect other roads without rejecting those explicit changes.
                 boolean protectedRoad = planned == null && y > wallTop && existingRoad.test(position);
-                if (protectedRoad && roadColumn && RoadStructurePlanner.isVegetation(state)
-                        && world instanceof MaterializationRebuildWorld materialized
+                if (protectedRoad && roadColumn && world instanceof MaterializationRebuildWorld materialized
+                        && (RoadStructurePlanner.isVegetation(state) || materialized.hasConflictingRoadLayer(position, state))
                         && !materialized.isMaterializedRoadPosition(position)) {
-                    // A proposed approach can reserve a column still occupied by the original vegetation.
+                    // A reserved approach can still be occupied by vegetation or by terrain that replaced an old road.
                     protectedRoad = false;
                 }
-                boolean blockEntity = world.hasBlockEntity(position);
+                boolean blockEntity = roadColumn ? world.hasProtectedBlockEntity(position, state)
+                        : state.hasBlockEntity() || world.hasBlockEntity(position);
                 boolean fluid = !state.getFluidState().isEmpty();
+                if (protectedRoad && roadColumn && !blockEntity && !fluid
+                        && world instanceof MaterializationRebuildWorld materialized
+                        && materialized.recoverLegacyJunctionSurface(position, state)) {
+                    protectedRoad = false;
+                }
                 if (protectedRoad || blockEntity || fluid) {
                     if (!roadColumn) {
                         // The side slope can end here. Keep the entire blocked column intact.
                         blockedSlope = true;
                         break;
+                    }
+                    if (protectedRoad && !blockEntity && !fluid && y == floorY + 1
+                            && world instanceof MaterializationRebuildWorld materialized
+                            && materialized.canKeepJunctionShoulder(floor, position)) {
+                        // Keep the higher shoulder on the shared approach and check the rest of the column.
+                        continue;
                     }
                     if (protectedRoad && !blockEntity && !fluid && y == floorY + 1
                             && state.getBlock() instanceof SlabBlock && state.getValue(SlabBlock.TYPE) == SlabType.BOTTOM

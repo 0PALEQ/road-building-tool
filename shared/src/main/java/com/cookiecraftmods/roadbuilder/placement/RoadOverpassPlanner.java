@@ -224,16 +224,18 @@ public final class RoadOverpassPlanner {
         int count=Math.max(1,(int)Math.ceil(geometry.length()/0.5));
         List<RoadPoint> proposedPoints=new ArrayList<>();
         for(int i=0;i<=count;i++) proposedPoints.add(geometry.sample(geometry.length() * (i / (double) count)).position());
+        var proposedCells = ChordIndex.CellBounds.covering(proposedPoints);
         for(var road:roads) {
             var lower=road.referenceGeometry();
-            boolean joinsStart = joinsEndpoint(geometry, lower.start());
-            boolean joinsEnd = joinsEndpoint(geometry, lower.end());
             int chords=Math.max(1,(int)Math.ceil(lower.length()/2));
             List<RoadPoint> points=new ArrayList<>();
             for(int i=0;i<=chords;i++) points.add(lower.sample(lower.length() * (i / (double) chords)).position());
-            double runStart=-1, lift=0;
             double radius=(width+road.presetSnapshot().surfaceBlockWidth())/2.0+1;
-            ChordIndex index = new ChordIndex(points, radius);
+            ChordIndex index = new ChordIndex(points, radius, proposedCells);
+            if (index.isEmpty()) continue;
+            boolean joinsStart = joinsEndpoint(geometry, lower.start());
+            boolean joinsEnd = joinsEndpoint(geometry, lower.end());
+            double runStart=-1, lift=0;
             List<JunctionClearance> junctions = null;
             for(int i=0;i<=count;i++) {
                 double distance=geometry.length() * (i / (double) count);

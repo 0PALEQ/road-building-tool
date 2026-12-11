@@ -1,18 +1,26 @@
 package com.cookiecraftmods.roadbuilder.placement;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.state.BlockState;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Predicate;
 
 public final class RoadClearancePlanner {
     public static final int DEFAULT_CLEARANCE_HEIGHT = 12;
     public static final int VEGETATION_MARGIN = 3;
     public static final int TREE_CLEARANCE_HEIGHT = 32;
-    private static final int CANOPY_RADIUS = 6;
+    private static final int LOWER_STUMP_SEARCH_DEPTH = 3;
+    private static final int LEAF_SUPPORT_DISTANCE = 6;
 
     public BlockPlanResult addClearance(
             BlockPlacementPlan surfacePlan,
@@ -118,11 +126,12 @@ public final class RoadClearancePlanner {
                 BlockPlacementPlan.create(surfacePlan.dimension(), targets.values())
         );
     }
+
     private static boolean clearEdgeVegetation(
             BlockPlacementPlan surfacePlan, PlacementBlockWorld world, int clearanceHeight,
             Predicate<BlockPos> preserved, Map<BlockPos, PlannedBlock> targets, int limit
     ) {
-        java.util.Set<BlockPos> columns = new java.util.HashSet<>();
+        Set<BlockPos> columns = new HashSet<>();
         for (PlannedBlock surface : surfacePlan.blocks()) {
             if (surface.targetState().isAir()) continue;
             for (int x = -VEGETATION_MARGIN; x <= VEGETATION_MARGIN; x++) {
@@ -131,8 +140,9 @@ public final class RoadClearancePlanner {
                 }
             }
         }
-        java.util.Set<BlockPos> trunks = new java.util.HashSet<>();
+        Set<BlockPos> trunks = new HashSet<>();
         for (BlockPos column : columns) {
+            if (!clearLowerTrunk(column, world, preserved, targets, trunks, limit)) return false;
             for (int height = 0; height <= Math.max(clearanceHeight, TREE_CLEARANCE_HEIGHT); height++) {
                 BlockPos pos = column.above(height);
                 if (preserved.test(pos) || world.hasBlockEntity(pos)) {
@@ -158,44 +168,105 @@ public final class RoadClearancePlanner {
                 if (!clear(targets, pos, limit)) return false;
             }
         }
-        // Follow leaves only, within a fixed distance of a removed trunk. Never
-        // follow neighboring trunks into another tree or propagate through a forest.
-        java.util.Set<BlockPos> visited = new java.util.HashSet<>();
-        for (BlockPos trunk : trunks) {
-            java.util.ArrayDeque<BlockPos> pending = new java.util.ArrayDeque<>();
-            pending.add(trunk);
-            java.util.Set<BlockPos> treeVisited = new java.util.HashSet<>();
-            while (!pending.isEmpty()) {
-                BlockPos pos = pending.removeFirst();
-                for (net.minecraft.core.Direction direction : net.minecraft.core.Direction.values()) {
-                    BlockPos leaf = pos.relative(direction);
-                    if (Math.abs(leaf.getX() - trunk.getX()) > CANOPY_RADIUS
-                            || Math.abs(leaf.getZ() - trunk.getZ()) > CANOPY_RADIUS
-                            || Math.abs(leaf.getY() - trunk.getY()) > CANOPY_RADIUS
-                            || !treeVisited.add(leaf) || preserved.test(leaf) || world.hasBlockEntity(leaf)) continue;
-                    var state = world.blockState(leaf);
-                    if (!(state.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock)
-                            && !state.is(net.minecraft.tags.BlockTags.LEAVES)) continue;
-                    PlannedBlock planned = targets.get(leaf);
-                    if (planned != null && !planned.targetState().isAir()) continue;
-                    pending.addLast(leaf);
-                    if (visited.add(leaf) && !clear(targets, leaf, limit)) return false;
+        return clearCanopy(world, preserved, targets, trunks, limit);
+    }
+
+    private static boolean clearLowerTrunk(
+            BlockPos column, PlacementBlockWorld world, Predicate<BlockPos> preserved,
+            Map<BlockPos, PlannedBlock> targets, Set<BlockPos> trunks, int limit
+    ) {
+        // Look for low stumps near road level, then follow continuous logs down to the ground.
+        for (int depth = 0; depth <= TREE_CLEARANCE_HEIGHT; depth++) {
+            BlockPos pos = column.below(depth);
+            if (pos.getY() < world.minimumBuildHeight()) break;
+            PlannedBlock planned = targets.get(pos);
+            if ((planned != null && !planned.targetState().isAir())
+                    || preserved.test(pos) || world.hasBlockEntity(pos)) break;
+            BlockState state = world.blockState(pos);
+            if (isLog(state)) {
+                if (world instanceof MaterializationRebuildWorld materialized
+                        && materialized.isRoadDecoration(pos)) break;
+                if (depth > 0) {
+                    if (!clear(targets, pos, limit)) return false;
+                    trunks.add(pos);
                 }
+            } else if (depth >= LOWER_STUMP_SEARCH_DEPTH || (!state.isAir() && !isVegetation(state))) {
+                break;
             }
         }
         return true;
     }
 
-    private static boolean isLog(net.minecraft.world.level.block.state.BlockState state) {
-        String path = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
-        return state.is(net.minecraft.tags.BlockTags.LOGS) || path.endsWith("_log") || path.endsWith("_wood")
+    private static boolean clearCanopy(
+            PlacementBlockWorld world, Predicate<BlockPos> preserved,
+            Map<BlockPos, PlannedBlock> targets, Set<BlockPos> trunks, int limit
+    ) {
+        Set<BlockPos> candidates = connectedLeaves(trunks, LEAF_SUPPORT_DISTANCE, pos -> {
+            PlannedBlock planned = targets.get(pos);
+            return (planned == null || planned.targetState().isAir())
+                    && !preserved.test(pos) && !world.hasBlockEntity(pos) && isLeaves(world.blockState(pos));
+        });
+        candidates.removeAll(targets.keySet());
+        if (candidates.isEmpty()) return true;
+
+        // A connected canopy can belong to several trees. Find the standing logs
+        // close enough to support these leaves after the planned removal.
+        Set<BlockPos> nearbyLeaves = connectedLeaves(candidates, LEAF_SUPPORT_DISTANCE - 1,
+                pos -> !targets.containsKey(pos) && isLeaves(world.blockState(pos)));
+        nearbyLeaves.addAll(candidates);
+        Set<BlockPos> standingLogs = new HashSet<>();
+        Set<BlockPos> checked = new HashSet<>(nearbyLeaves);
+        for (BlockPos leaf : nearbyLeaves) {
+            for (Direction direction : Direction.values()) {
+                BlockPos pos = leaf.relative(direction);
+                if (checked.add(pos) && !targets.containsKey(pos) && isLog(world.blockState(pos))) {
+                    standingLogs.add(pos);
+                }
+            }
+        }
+
+        candidates.removeAll(connectedLeaves(standingLogs, LEAF_SUPPORT_DISTANCE, nearbyLeaves::contains));
+        for (BlockPos leaf : candidates) {
+            if (!clear(targets, leaf, limit)) return false;
+        }
+        return true;
+    }
+
+    private static Set<BlockPos> connectedLeaves(
+            Set<BlockPos> origins, int distance, Predicate<BlockPos> canVisitLeaf
+    ) {
+        Set<BlockPos> visited = new HashSet<>(origins);
+        Set<BlockPos> leaves = new HashSet<>();
+        Set<BlockPos> frontier = origins;
+        for (int step = 0; step < distance && !frontier.isEmpty(); step++) {
+            Set<BlockPos> next = new HashSet<>();
+            for (BlockPos pos : frontier) {
+                for (Direction direction : Direction.values()) {
+                    BlockPos neighbor = pos.relative(direction);
+                    if (visited.add(neighbor) && canVisitLeaf.test(neighbor)) {
+                        next.add(neighbor);
+                    }
+                }
+            }
+            leaves.addAll(next);
+            frontier = next;
+        }
+        return leaves;
+    }
+
+    private static boolean isLog(BlockState state) {
+        if (state.isAir()) return false;
+        String path = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+        return state.is(BlockTags.LOGS) || path.endsWith("_log") || path.endsWith("_wood")
                 || path.endsWith("_stem") || path.endsWith("_hyphae");
     }
 
-    private static boolean isVegetation(net.minecraft.world.level.block.state.BlockState state) {
-        return isLog(state) || state.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock
-                || state.is(net.minecraft.tags.BlockTags.LEAVES)
-                || (state.canBeReplaced() && state.getFluidState().isEmpty());
+    private static boolean isLeaves(BlockState state) {
+        return state.getBlock() instanceof LeavesBlock || state.is(BlockTags.LEAVES);
+    }
+
+    private static boolean isVegetation(BlockState state) {
+        return isLog(state) || isLeaves(state) || (state.canBeReplaced() && state.getFluidState().isEmpty());
     }
 
     private static boolean clear(Map<BlockPos, PlannedBlock> targets, BlockPos pos, int limit) {

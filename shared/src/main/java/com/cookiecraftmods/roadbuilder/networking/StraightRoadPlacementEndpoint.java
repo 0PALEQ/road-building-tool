@@ -154,7 +154,7 @@ public final class StraightRoadPlacementEndpoint {
         ServerLevelPlacementBlockWorld world = new ServerLevelPlacementBlockWorld(
                 player.serverLevel()
         );
-        var classificationWorld = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), existingNetwork);
+        var classificationWorld = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), existingNetwork).withPierRelocation();
         graphMutation = graph.withTunnelPortals(graphMutation, classificationWorld,
                 classificationWorld::isMaterializedRoadPosition);
         if (graphMutation.allUpsertedSegments().stream().anyMatch(segment ->
@@ -167,6 +167,7 @@ public final class StraightRoadPlacementEndpoint {
                                     + ", end=" + segment.referenceGeometry().end()).toList());
             return rejected(packet, PlacementResultCode.INVALID_GEOMETRY);
         }
+        classificationWorld = classificationWorld.withJunctionPlanning(graphMutation);
         RoadMaterializationPlanner materializer = new RoadMaterializationPlanner();
         var plannedRoads = materializer.planRoadsForJunctions(
                 dimension,
@@ -223,7 +224,14 @@ public final class StraightRoadPlacementEndpoint {
                 player.serverLevel().dimension(),
                 materializationPlans
         );
+        var relocation = plannedRoads.updateExistingMaterializations(materializationPlan, limits);
+        if (relocation.result() instanceof BlockPlanResult.Failure failure) {
+            return rejected(packet, mapPlanFailure(failure.code()));
+        }
+        var replacedJunctions = RoadMaterializationRepartitioner.junctionsReplacedInPlace(
+                graphMutation, intersectionPlans.keySet(), ledger);
         BlockPlacementPlan retainedPlan = materializationPlan;
+        materializationPlan = ((BlockPlanResult.Success) relocation.result()).plan();
         var restoredPlan = materializer.restoreReplacedFootprint(
                 materializationPlan, graphMutation, world, ledger, limits);
         if (restoredPlan instanceof BlockPlanResult.Failure failure) {
@@ -246,20 +254,8 @@ public final class StraightRoadPlacementEndpoint {
             return rejected(packet, mapValidationFailure(planValidation.code()));
         }
 
-        boolean rebuildingGeometry = graphMutation.rebuildsExistingGeometry();
-        Map<RoadNodeId, BlockPlacementPlan> newlyOwnedIntersectionPlans =
-                intersectionPlans.entrySet().stream()
-                        .filter(entry -> rebuildingGeometry || ledger.operation(
-                                RoadMaterializationOwner.node(entry.getKey())
-                        ).isEmpty())
-                        .collect(java.util.stream.Collectors.toMap(
-                                Map.Entry::getKey,
-                                Map.Entry::getValue,
-                                (first, second) -> first,
-                                LinkedHashMap::new
-                        ));
         boolean repartitionsPlacement = !graphMutation.segmentSplits().isEmpty()
-                || !newlyOwnedIntersectionPlans.isEmpty();
+                || !intersectionPlans.isEmpty() || !relocation.patches().isEmpty();
         List<OperationMaterializationRepartition> existingRepartitions;
         try {
             existingRepartitions = prepareExistingRepartitions(
@@ -285,12 +281,12 @@ public final class StraightRoadPlacementEndpoint {
                     player.serverLevel().dimension(),
                     retainedPlan.positions()
             );
-            allRepartitions.add(prepareRepartition(
-                    preparedOperation,
-                    graphMutation.materializedSegments(),
-                    player.serverLevel().dimension(),
-                    newlyOwnedIntersectionPlans
-            ));
+            var repartition = new RoadMaterializationRepartitioner(limits).prepare(
+                    preparedOperation, graphMutation.materializedSegments(), player.serverLevel().dimension(),
+                    intersectionPlans, replacedJunctions);
+            var partitions = new ArrayList<>(repartition.partitions());
+            partitions.addAll(relocation.patches());
+            allRepartitions.add(new OperationMaterializationRepartition(operationId, partitions));
         }
 
         if (jobs != null) {
@@ -364,15 +360,6 @@ public final class StraightRoadPlacementEndpoint {
                 success.operation().id().value(),
                 success.operation().positions().size()
         );
-    }
-
-    private OperationMaterializationRepartition prepareRepartition(
-            PlacementOperation source,
-            List<RoadSegment> children,
-            ResourceKey<Level> dimension,
-            Map<RoadNodeId, BlockPlacementPlan> nodePlans
-    ) {
-        return new RoadMaterializationRepartitioner(limits).prepare(source,children,dimension,nodePlans);
     }
 
     private List<OperationMaterializationRepartition> prepareExistingRepartitions(
@@ -480,7 +467,7 @@ public final class StraightRoadPlacementEndpoint {
                     decoratedSurface, structureSpans, planningWorld,
                     position -> existingRoad.test(position)
                             || proposedRoadPositions.contains(position));
-            BlockPlanResult structuredResult = structurePlanner.addStructures(
+            BlockPlanResult structuredResult = structurePlanner.addJunctionStructures(
                     decoratedSurface,
                     planningWorld,
                     structureSpans,

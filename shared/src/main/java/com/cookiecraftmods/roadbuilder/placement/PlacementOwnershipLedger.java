@@ -225,10 +225,14 @@ public final class PlacementOwnershipLedger {
     }
 
     public void publishNetworkRepartitions(List<OperationMaterializationRepartition> repartitions) {
-        Set<RoadMaterializationOwner> owners = new HashSet<>();
+        Map<RoadMaterializationOwner, PlacementOperationId> owners = new HashMap<>();
         boolean rebuild = false;
-        for (var repartition : repartitions) for (var partition : repartition.partitions())
-            if (!owners.add(partition.owner())) rebuild = true;
+        for (var repartition : repartitions) {
+            for (var partition : repartition.partitions()) {
+                var previous = owners.putIfAbsent(partition.owner(), partition.operationId());
+                if (previous != null && !previous.equals(partition.operationId())) rebuild = true;
+            }
+        }
         if (!rebuild) { repartitionMaterializations(repartitions); return; }
         var overlay = repartitions.get(repartitions.size()-1);
         Set<BlockPos> covered = BlockPositionSets.copyOf(operation(overlay.sourceOperationId()).orElseThrow().positions());
@@ -278,7 +282,10 @@ public final class PlacementOwnershipLedger {
             Set<RoadMaterializationOwner> partitionOwners = new HashSet<>();
             long replacementLayerCount = 0;
             Map<PlacementOperationId, Set<BlockPos>> partitionPositions = new HashMap<>();
+            Map<PlacementOperationId, List<BlockPos>> retainedPositions = new HashMap<>();
             for (MaterializationPartition partition : repartition.partitions()) {
+                candidateLayerCount -= prepareMaterializationPatch(partition, source.id(), sourcePositions,
+                        candidatePositions, candidateOperations, candidateMaterializations, retainedPositions);
                 if (!partitionIds.add(partition.operationId())
                         || candidateOperations.containsKey(partition.operationId())) {
                     throw new IllegalArgumentException(
@@ -300,6 +307,7 @@ public final class PlacementOwnershipLedger {
                     );
                 }
                 covered.addAll(uniquePositions);
+                covered.addAll(partition.removedPositions());
                 replacementLayerCount = Math.addExact(
                         replacementLayerCount,
                         uniquePositions.size()
@@ -335,10 +343,13 @@ public final class PlacementOwnershipLedger {
                             replaced.afterState()
                     ));
                 }
-                PositionChangeStack replacement = stack.replace(
-                        source.id(),
-                        replacementLayers
-                );
+                if (replacementLayers.isEmpty()) {
+                    Optional<PositionChangeStack> remaining = stack.remove(source.id()).updatedStack();
+                    if (remaining.isPresent()) candidatePositions.put(position, remaining.orElseThrow());
+                    else candidatePositions.remove(position);
+                    continue;
+                }
+                PositionChangeStack replacement = stack.replace(source.id(), replacementLayers);
                 if (replacement.layers().size() > limits.maximumStackDepth()) {
                     throw new IllegalStateException(
                             "repartition would exceed the ownership stack-depth limit"
@@ -352,7 +363,7 @@ public final class PlacementOwnershipLedger {
                         partition.operationId(),
                         dimension,
                         partition.owner(),
-                        partition.positions()
+                        retainedPositions.getOrDefault(partition.operationId(), partition.positions())
                 );
                 candidateOperations.put(operation.id(), operation);
                 candidateMaterializations.put(partition.owner(), operation.id());
@@ -379,7 +390,44 @@ public final class PlacementOwnershipLedger {
         revision++;
     }
 
-        public void publishMaterializationRebuild(
+    private static int prepareMaterializationPatch(
+            MaterializationPartition patch, PlacementOperationId overlayId, Set<BlockPos> overlayPositions,
+            Map<BlockPos, PositionChangeStack> stacks, Map<PlacementOperationId, PlacementOperation> operations,
+            Map<RoadMaterializationOwner, PlacementOperationId> owners,
+            Map<PlacementOperationId, List<BlockPos>> retainedPositions
+    ) {
+        boolean updatesExisting = patch.operationId().equals(owners.get(patch.owner()));
+        if (!updatesExisting && patch.removedPositions().isEmpty()) return 0;
+        PlacementOperation original = operations.get(patch.operationId());
+        Set<BlockPos> removed = BlockPositionSets.copyOf(patch.removedPositions());
+        if (original == null || !patch.operationId().equals(owners.get(patch.owner()))
+                || removed.size() != patch.removedPositions().size() || !overlayPositions.containsAll(removed)) {
+            throw new IllegalArgumentException("invalid materialization patch");
+        }
+        Set<BlockPos> retained = new HashSet<>(original.positions());
+        if (!retained.containsAll(removed)) {
+            throw new IllegalArgumentException("materialization patch removes an unowned position");
+        }
+        retained.removeAll(removed);
+        for (BlockPos position : patch.positions()) {
+            if (!retained.add(position)) {
+                throw new IllegalArgumentException("materialization patch adds an already owned position");
+            }
+        }
+        for (BlockPos position : removed) {
+            PositionChangeStack stack = stacks.get(position);
+            if (stack == null || !stack.isTop(overlayId) || stack.layer(original.id()).isEmpty()) {
+                throw new IllegalStateException("materialization patch is absent from the position stack");
+            }
+            stacks.put(position, stack.remove(original.id()).updatedStack().orElseThrow());
+        }
+        operations.remove(original.id());
+        owners.remove(patch.owner());
+        retainedPositions.put(original.id(), List.copyOf(retained));
+        return removed.size();
+    }
+
+    public void publishMaterializationRebuild(
             Collection<PlacementOperationId> replacedOperationIds,
             PlacementOperationId overlayOperationId,
             List<MaterializationPartition> retainedPartitions
@@ -465,7 +513,10 @@ public final class PlacementOwnershipLedger {
         Map<BlockPos, List<MaterializationPartition>> partitionsByPosition =
                 new HashMap<>();
         long replacementLayerCount = 0;
+        Map<PlacementOperationId, List<BlockPos>> retainedPositions = new HashMap<>();
         for (MaterializationPartition partition : retainedPartitions) {
+            candidateLayerCount -= prepareMaterializationPatch(partition, overlayOperationId, overlayPositions,
+                    candidatePositions, candidateOperations, candidateMaterializations, retainedPositions);
             if (!partitionIds.add(partition.operationId())
                     || candidateOperations.containsKey(partition.operationId())) {
                 throw new IllegalArgumentException(
@@ -550,7 +601,7 @@ public final class PlacementOwnershipLedger {
                     partition.operationId(),
                     dimension,
                     partition.owner(),
-                    partition.positions()
+                    retainedPositions.getOrDefault(partition.operationId(), partition.positions())
             );
             candidateOperations.put(operation.id(), operation);
             candidateMaterializations.put(partition.owner(), operation.id());

@@ -18,9 +18,10 @@ public record RoadBuilderClientPreferences(
         boolean snapTangentEnabled,
         double guidelineRange,
         boolean streetLamps,
-        RoadDecorationSpacing decorationSpacing
+        RoadDecorationSpacing decorationSpacing,
+        double lanePortSnapRange
 ) {
-    public static final int CURRENT_SCHEMA_VERSION = 5;
+    public static final int CURRENT_SCHEMA_VERSION = 6;
     public static final RoadBuilderClientPreferences DEFAULTS =
             new RoadBuilderClientPreferences(
                     CURRENT_SCHEMA_VERSION,
@@ -54,6 +55,15 @@ public record RoadBuilderClientPreferences(
                 RoadDecorationSpacing.DEFAULTS);
     }
 
+    public RoadBuilderClientPreferences(int schemaVersion, boolean invertHorizontalMovement,
+            boolean invertHorizontalMouseDrag, boolean invertVerticalMouseDrag, double snapRange,
+            double snapGridSpacing, RoadSnapPriority snapPriority, boolean snapGridEnabled,
+            boolean snapTangentEnabled, double guidelineRange, boolean streetLamps, RoadDecorationSpacing decorationSpacing) {
+        this(schemaVersion, invertHorizontalMovement, invertHorizontalMouseDrag, invertVerticalMouseDrag,
+                snapRange, snapGridSpacing, snapPriority, snapGridEnabled, snapTangentEnabled, guidelineRange,
+                streetLamps, decorationSpacing, snapRange);
+    }
+
     public RoadBuilderClientPreferences {
         if (schemaVersion != CURRENT_SCHEMA_VERSION) {
             throw new IllegalArgumentException(
@@ -67,7 +77,8 @@ public record RoadBuilderClientPreferences(
                 snapPriority,
                 snapGridEnabled,
                 snapTangentEnabled,
-                guidelineRange
+                guidelineRange,
+                lanePortSnapRange
         );
     }
 
@@ -78,7 +89,8 @@ public record RoadBuilderClientPreferences(
                 snapPriority,
                 snapGridEnabled,
                 snapTangentEnabled,
-                guidelineRange
+                guidelineRange,
+                lanePortSnapRange
         );
     }
 }

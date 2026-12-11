@@ -203,9 +203,10 @@ public record RoadBuilderToolbarLayout(
         return modeCell(toolModePanel, 0, index, ROAD_TOOL_BUTTON_COUNT);
     }
 
-    public UiRectangle roadNodeSnappingButton() { return modeCell(toolModePanel, 3, 0, 3); }
-    public UiRectangle roadGuidelineSnappingButton() { return modeCell(toolModePanel, 3, 1, 3); }
-    public UiRectangle roadAngleSnappingButton() { return modeCell(toolModePanel, 3, 2, 3); }
+    public UiRectangle roadNodeSnappingButton() { return modeCell(toolModePanel, 3, 0, 4); }
+    public UiRectangle roadLanePortSnappingButton() { return modeCell(toolModePanel, 3, 1, 4); }
+    public UiRectangle roadGuidelineSnappingButton() { return modeCell(toolModePanel, 3, 2, 4); }
+    public UiRectangle roadAngleSnappingButton() { return modeCell(toolModePanel, 3, 3, 4); }
     public UiRectangle structureTypeButton() { return structureButton(0); }
     public UiRectangle sunkenRoadButton() { return structureButton(1); }
     public UiRectangle quaySideButton() { return structureButton(2); }

@@ -29,6 +29,16 @@ public final class RoadMaterializationRepartitioner {
             ResourceKey<Level> dimension,
             Map<RoadNodeId, BlockPlacementPlan> nodePlans
     ) {
+        return prepare(source, children, dimension, nodePlans, Map.of());
+    }
+
+    public OperationMaterializationRepartition prepare(
+            PlacementOperation source,
+            List<RoadSegment> children,
+            ResourceKey<Level> dimension,
+            Map<RoadNodeId, BlockPlacementPlan> nodePlans,
+            Map<RoadNodeId, PlacementOperation> replacedJunctions
+    ) {
         Objects.requireNonNull(source, "source");
         List<RoadSegment> childSegments = List.copyOf(
                 Objects.requireNonNull(children, "children")
@@ -105,16 +115,38 @@ public final class RoadMaterializationRepartitioner {
         }
         for (Map.Entry<RoadNodeId, BlockPlacementPlan> entry
                 : nodePlans.entrySet()) {
+            PlacementOperation previous = replacedJunctions.get(entry.getKey());
+            List<BlockPos> positions = entry.getValue().positions();
+            List<BlockPos> overwritten = List.of();
+            if (previous != null) {
+                Set<BlockPos> updated = BlockPositionSets.copyOf(positions);
+                overwritten = previous.positions().stream().filter(updated::contains).toList();
+            }
             materializations.add(new MaterializationPartition(
-                    PlacementOperationId.create(),
-                    RoadMaterializationOwner.node(entry.getKey()),
-                    entry.getValue().positions()
+                    previous == null ? PlacementOperationId.create() : previous.id(),
+                    RoadMaterializationOwner.node(entry.getKey()), positions, overwritten
             ));
         }
         return new OperationMaterializationRepartition(
                 source.id(),
                 materializations
         );
+    }
+
+    public static Map<RoadNodeId, PlacementOperation> junctionsReplacedInPlace(
+            PreparedRoadNetworkMutation mutation, Set<RoadNodeId> plannedNodes, PlacementOwnershipLedger ledger
+    ) {
+        if (mutation.rebuildsExistingGeometry()) return Map.of();
+        Map<RoadNodeId, PlacementOperation> replaced = new java.util.LinkedHashMap<>();
+        plannedNodes.forEach(node -> ledger.operation(RoadMaterializationOwner.node(node))
+                .ifPresent(operation -> replaced.put(node, operation)));
+        convertedJunctionOwners(mutation).forEach((oldNode, newNode) -> {
+            if (plannedNodes.contains(newNode)) {
+                ledger.operation(RoadMaterializationOwner.node(oldNode))
+                        .ifPresent(operation -> replaced.putIfAbsent(newNode, operation));
+            }
+        });
+        return replaced;
     }
 
     public List<OperationMaterializationRepartition> prepareExisting(

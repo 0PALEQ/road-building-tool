@@ -53,6 +53,25 @@ class ConstructionJobBatchProcessorTest {
     }
 
     @Test
+    void cancellingClearanceRestoresTheNestBlockAfterItsRemoval() {
+        var world = new MapWorld();
+        BlockPos nest = new BlockPos(0, 69, 0);
+        world.states.put(nest, Blocks.BEE_NEST.defaultBlockState());
+        var job = ConstructionJob.prepared(UUID.randomUUID(), UUID.randomUUID(), ConstructionJobAction.PLACE,
+                List.of(new ConstructionJobBlockTransition(nest, Blocks.BEE_NEST.defaultBlockState(),
+                                Blocks.AIR.defaultBlockState()),
+                        new ConstructionJobBlockTransition(nest.below(5), Blocks.AIR.defaultBlockState(),
+                                Blocks.GRAY_CONCRETE.defaultBlockState())));
+        var processor = new ConstructionJobBatchProcessor(1);
+        var applied = processor.process(job, world);
+        assertEquals(ConstructionJobPhase.APPLYING, applied.job().phase());
+        assertEquals(Blocks.AIR.defaultBlockState(), world.blockState(nest));
+        var rolledBack = processor.process(applied.job().requestCancellation(), world);
+        assertEquals(ConstructionJobPhase.CANCELLED, rolledBack.job().phase());
+        assertEquals(Blocks.BEE_NEST.defaultBlockState(), world.blockState(nest));
+    }
+
+    @Test
     void resumeTreatsRecordedAfterStatesAsAlreadyApplied() {
         MapWorld world = world(3);
         world.states.put(
@@ -405,7 +424,12 @@ class ConstructionJobBatchProcessorTest {
 
         @Override
         public boolean hasBlockEntity(BlockPos position) {
-            return false;
+            return blockState(position).hasBlockEntity();
+        }
+
+        @Override
+        public boolean canClearBeeNest(BlockPos position, BlockState state) {
+            return state.is(Blocks.BEE_NEST);
         }
 
         @Override

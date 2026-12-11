@@ -73,14 +73,18 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoublePlantBlock;
+import net.minecraft.world.level.block.entity.BeehiveBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.phys.AABB;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -404,6 +408,61 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
                 "offset must preserve the original preset snapshot without a catalog entry");
         helper.assertTrue(RoadGraphMaterializationConsistency.validate(graph, ledger).isEmpty(),
                 "offset must keep graph and materialization ownership consistent");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void roadPathClearsAnOccupiedBeeNestAndProtectsAChest(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var floor = helper.absolutePos(new BlockPos(7840, 0, 7840)).atY(84);
+        var obstacle = floor.above(5);
+        for (BlockPos position : BlockPos.betweenClosed(floor.offset(-17, -1, -8), floor.offset(17, -1, 8))) {
+            level.setBlock(position, Blocks.STONE.defaultBlockState(), UPDATE_FLAGS);
+        }
+        var preset = RoadPresetTemplates.blank();
+        var presetId = MinecraftIds.id("roadbuilder", "bee_nest_clearance");
+        var graph = new RoadGraph(level.dimension());
+        var ledger = new PlacementOwnershipLedger(level.dimension());
+        var placement = new RoadPathPlacementEndpoint(
+                new RoadPathPlanningService(id -> java.util.Optional.of(preset), new RoadPathPlanner()),
+                ConstructionAuthorizer.creativeOnly(), ConstructionLimits.defaults(), new BlockPlanCommitter(),
+                TrafficHandedness.RHT);
+        var player = testPlayer(level, true);
+        player.setPos(floor.getX() + 0.5, floor.getY() + 1, floor.getZ() + 0.5);
+        var points = List.of(new RoadPoint(floor.getX() - 13.5, floor.getY(), floor.getZ() + 0.5),
+                new RoadPoint(floor.getX() + 14.5, floor.getY(), floor.getZ() + 0.5));
+
+        level.setBlock(obstacle, Blocks.CHEST.defaultBlockState(), UPDATE_FLAGS);
+        var rejected = placement.handle(RoadPathIntentC2SPacket.current(UUID.randomUUID(),
+                level.dimension().location(), presetId, preset.revision(), graph.revision(),
+                RoadPathIntentC2SPacket.PathType.STRAIGHT, points).withStructure(RoadStructureSettings.BASIC),
+                player, ledger, graph, null);
+        helper.assertTrue(rejected.resultCode() == PlacementResultCode.WORLD_CONFLICT
+                        && level.getBlockState(obstacle).is(Blocks.CHEST),
+                "a chest in the clearance must still block construction");
+
+        level.setBlock(obstacle, Blocks.BEE_NEST.defaultBlockState(), UPDATE_FLAGS);
+        var server = level.getServer();
+        String coordinate = obstacle.getX() + " " + obstacle.getY() + " " + obstacle.getZ();
+        // Vanilla NBT keys differ between the supported releases.
+        server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withLevel(level).withSuppressedOutput(),
+                "data merge block " + coordinate + " {Bees:[{EntityData:{id:\"minecraft:bee\"},TicksInHive:0,MinOccupationTicks:600}],"
+                        + "bees:[{entity_data:{id:\"minecraft:bee\"},ticks_in_hive:0,min_ticks_in_hive:600}]}");
+        helper.assertTrue(level.getBlockEntity(obstacle) instanceof BeehiveBlockEntity hive
+                        && hive.getOccupantCount() == 1, "the fixture must contain one bee");
+
+        var built = placement.handle(RoadPathIntentC2SPacket.current(UUID.randomUUID(),
+                level.dimension().location(), presetId, preset.revision(), graph.revision(),
+                RoadPathIntentC2SPacket.PathType.STRAIGHT, points).withStructure(RoadStructureSettings.BASIC),
+                player, ledger, graph, null);
+        helper.assertTrue(built.resultCode() == PlacementResultCode.ACCEPTED,
+                "a nest in the clearance must allow construction: " + built.resultCode());
+        helper.assertTrue(level.getBlockState(obstacle).isAir(), "the clearance must be open");
+        helper.assertTrue(level.getEntitiesOfClass(Entity.class, new AABB(obstacle).inflate(4),
+                        entity -> entity.getType() == EntityType.BEE).size() == 1,
+                "the bee must be released alive");
+        helper.assertTrue(ledger.stack(obstacle).orElseThrow().top().beforeState().isAir(),
+                "demolition must not recreate a cleared nest");
         helper.succeed();
     }
 
@@ -1181,7 +1240,8 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
                     UPDATE_FLAGS
             );
         }
-        int setupFlags = Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS;
+        int setupFlags = Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS
+                | Block.UPDATE_KNOWN_SHAPE;
         level.setBlock(
                 plantLower.below(),
                 Blocks.DIRT.defaultBlockState(),
@@ -1204,6 +1264,8 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
                 setupFlags
         );
 
+        helper.assertTrue(level.getBlockState(plantUpper).is(Blocks.TALL_GRASS),
+                "fixture should contain the upper half before placement");
         RoadBuilderPlacementSavedData placementData =
                 RoadBuilderPlacementSavedData.get(level);
         RoadBuilderNetworkSavedData networkData =
@@ -1293,12 +1355,9 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
             );
             for (PlannedBlock block : planned.blocks()) {
                 if (block.position().equals(plantUpper)) {
-                    BlockState restoredPlant = level.getBlockState(plantUpper);
                     helper.assertTrue(
-                            restoredPlant.is(Blocks.TALL_GRASS)
-                                    || restoredPlant.isAir(),
-                            "restored vegetation may remain until its next "
-                                    + "neighbor update or update away immediately"
+                            level.getBlockState(plantUpper).isAir(),
+                            "incremental removal should leave cleared vegetation as air"
                     );
                 } else {
                     helper.assertTrue(
