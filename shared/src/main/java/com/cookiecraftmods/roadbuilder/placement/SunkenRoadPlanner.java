@@ -115,6 +115,10 @@ public final class SunkenRoadPlanner {
                         && world instanceof MaterializationRebuildWorld materialized
                         && materialized.canRelocatePier(position)) continue;
                 PlannedBlock planned = targets.get(position);
+                if (roadColumn && y == floorY + 1 && planned == null
+                        && RoadClearancePlanner.keepsSupportedBanner(state, targets.get(floor))) {
+                    continue;
+                }
                 // Junction rebuilding already plans which old surface blocks to
                 // keep or clear, including slab companions above the new floor.
                 // Protect other roads without rejecting those explicit changes.

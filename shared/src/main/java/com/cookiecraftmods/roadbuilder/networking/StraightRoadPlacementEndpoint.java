@@ -1,6 +1,5 @@
 package com.cookiecraftmods.roadbuilder.networking;
 
-import com.cookiecraftmods.roadbuilder.placement.BlockPositionSets;
 import com.cookiecraftmods.roadbuilder.RoadBuilder;
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.network.PreparedRoadNetworkMutation;
@@ -29,11 +28,9 @@ import com.cookiecraftmods.roadbuilder.placement.PlacementRemovalResult;
 import com.cookiecraftmods.roadbuilder.placement.PlacementRemovalService;
 import com.cookiecraftmods.roadbuilder.placement.RemovalMode;
 import com.cookiecraftmods.roadbuilder.placement.ResolvedStraightRoadPlan;
-import com.cookiecraftmods.roadbuilder.placement.RoadClearancePlanner;
 import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationOwner;
 import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationPlanner;
 import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationRepartitioner;
-import com.cookiecraftmods.roadbuilder.placement.RoadStructurePlanner;
 import com.cookiecraftmods.roadbuilder.placement.ServerLevelPlacementBlockWorld;
 import com.cookiecraftmods.roadbuilder.placement.StraightRoadIntent;
 import com.cookiecraftmods.roadbuilder.placement.StraightRoadIntersectionMaterializer;
@@ -387,8 +384,7 @@ public final class StraightRoadPlacementEndpoint {
 
         StraightRoadIntersectionMaterializer materializer =
                 new StraightRoadIntersectionMaterializer();
-        RoadClearancePlanner clearancePlanner = new RoadClearancePlanner();
-        RoadStructurePlanner structurePlanner = new RoadStructurePlanner();
+        RoadTransitionPlanPreparer transitionPreparer = new RoadTransitionPlanPreparer();
         Map<RoadNodeId, BlockPlacementPlan> plans = new LinkedHashMap<>();
         List<RoadSegment> resultingSegments = resultingSegments(graph, mutation);
         for (RoadNode node : affectedNodes(graph, mutation)) {
@@ -397,7 +393,7 @@ public final class StraightRoadPlacementEndpoint {
                             || segment.endNodeId().equals(node.id()))
                     .toList();
             if (SmoothRoadTransitionMaterializer.supports(node, incident)) {
-                BlockPlanResult transition = new RoadTransitionPlanPreparer().plan(
+                BlockPlanResult transition = transitionPreparer.plan(
                         dimension,
                         node,
                         incident,
@@ -447,73 +443,13 @@ public final class StraightRoadPlacementEndpoint {
                         ((BlockPlanResult.Failure) surfaceResult).code()
                 );
             }
-            BlockPlacementPlan decoratedSurface = surface.plan();
-            if (incident.stream().anyMatch(segment -> segment.presetSnapshot().structure().type()
-                    == com.cookiecraftmods.roadbuilder.network.RoadStructureSettings.Type.TUNNEL)) {
-                BlockPlanResult completed = new RoadTransitionPlanPreparer().complete(decoratedSurface, node, incident,
-                        planningWorld, position -> existingRoad.test(position)
-                                || proposedRoadPositions.contains(position), limits);
-                if (!(completed instanceof BlockPlanResult.Success success)) {
-                    throw new IntersectionPlanningFailure(((BlockPlanResult.Failure) completed).code());
-                }
-                plans.put(node.id(), success.plan());
-                continue;
+            BlockPlanResult completed = transitionPreparer.complete(surface.plan(), node, incident,
+                    planningWorld, position -> existingRoad.test(position)
+                            || proposedRoadPositions.contains(position), limits);
+            if (!(completed instanceof BlockPlanResult.Success success)) {
+                throw new IntersectionPlanningFailure(((BlockPlanResult.Failure) completed).code());
             }
-            List<RoadStructurePlanner.StructureSpan> structureSpans = incident
-                    .stream()
-                    .map(RoadStructurePlanner.StructureSpan::forSegment)
-                    .toList();
-            decoratedSurface = structurePlanner.prepareStructureSurface(
-                    decoratedSurface, structureSpans, planningWorld,
-                    position -> existingRoad.test(position)
-                            || proposedRoadPositions.contains(position));
-            BlockPlanResult structuredResult = structurePlanner.addJunctionStructures(
-                    decoratedSurface,
-                    planningWorld,
-                    structureSpans,
-                    position -> existingRoad.test(position)
-                            || proposedRoadPositions.contains(position),
-                    limits.maximumAffectedBlocks()
-            );
-            if (!(structuredResult instanceof
-                    BlockPlanResult.Success structured)) {
-                throw new IntersectionPlanningFailure(
-                        ((BlockPlanResult.Failure) structuredResult).code()
-                );
-            }
-            Set<BlockPos> structurePositions = BlockPositionSets.copyOf(
-                    structured.plan().positions()
-            );
-            BlockPlanResult clearedResult = clearancePlanner.addClearance(
-                    decoratedSurface,
-                     planningWorld,
-                     position -> existingRoad.test(position)
-                             || proposedRoadPositions.contains(position)
-                             || structurePositions.contains(position),
-                     limits.maximumAffectedBlocks()
-             );
-            if (!(clearedResult instanceof BlockPlanResult.Success cleared)) {
-                throw new IntersectionPlanningFailure(
-                        ((BlockPlanResult.Failure) clearedResult).code()
-                );
-            }
-            plans.put(node.id(), BlockPlacementPlans.mergeLayered(
-                    dimension,
-                    List.of(
-                            new com.cookiecraftmods.roadbuilder.placement.LayeredBlockPlan(
-                                    structured.plan(),
-                                    com.cookiecraftmods.roadbuilder.placement.MaterialLayer.ROAD_STRUCTURE,
-                                    "node-structure",
-                                    node.id().toString()
-                            ),
-                            new com.cookiecraftmods.roadbuilder.placement.LayeredBlockPlan(
-                                    cleared.plan(),
-                                    com.cookiecraftmods.roadbuilder.placement.MaterialLayer.JUNCTION_SURFACE,
-                                    "node",
-                                    node.id().toString()
-                            )
-                    )
-            ));
+            plans.put(node.id(), success.plan());
         }
         return Map.copyOf(plans);
     }

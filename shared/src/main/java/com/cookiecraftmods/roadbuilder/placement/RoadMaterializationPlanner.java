@@ -281,7 +281,8 @@ public final class RoadMaterializationPlanner {
                 existingRoadPosition, structureSpans);
         List<RoadDecoration> decorations = new ArrayList<>(MedianTreePlanner.plan(decorationPlacement, segments));
         decorations.addAll(new StreetLampPlanner(decorationPlacement, structurePlanner).plan(segments));
-        return new PlannedRoads(new BlockPlanResult.Success(plan), protectedPositions, List.copyOf(decorations),
+        var preserved = BlockPlacementPlans.preserveSolidBlockEntityFloor(plan, mergedSurface, world);
+        return new PlannedRoads(preserved, protectedPositions, List.copyOf(decorations),
                 world instanceof MaterializationRebuildWorld materialized ? materialized : null);
     }
 

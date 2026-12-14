@@ -75,12 +75,15 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.entity.BeehiveBlockEntity;
+import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -412,9 +415,9 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, timeoutTicks = 400)
-    public void roadPathClearsAnOccupiedBeeNestAndProtectsAChest(GameTestHelper helper) {
+    public void roadPathPreservesBlockEntitiesAndClearsAnOccupiedBeeNest(GameTestHelper helper) {
         var level = helper.getLevel();
-        var floor = helper.absolutePos(new BlockPos(7840, 0, 7840)).atY(84);
+        var floor = helper.absolutePos(new BlockPos(16000, 0, 16000)).atY(84);
         var obstacle = floor.above(5);
         for (BlockPos position : BlockPos.betweenClosed(floor.offset(-17, -1, -8), floor.offset(17, -1, 8))) {
             level.setBlock(position, Blocks.STONE.defaultBlockState(), UPDATE_FLAGS);
@@ -441,6 +444,16 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
                         && level.getBlockState(obstacle).is(Blocks.CHEST),
                 "a chest in the clearance must still block construction");
 
+        BlockPos furnacePosition = floor.offset(4, 0, 0);
+        BlockPos bannerPosition = floor.offset(-4, 1, 0);
+        level.setBlock(furnacePosition, Blocks.FURNACE.defaultBlockState(), UPDATE_FLAGS);
+        var furnace = (FurnaceBlockEntity) level.getBlockEntity(furnacePosition);
+        furnace.setItem(0, new ItemStack(Items.IRON_ORE, 3));
+        level.setBlock(bannerPosition.below(), Blocks.STONE.defaultBlockState(), UPDATE_FLAGS);
+        level.setBlock(bannerPosition, Blocks.RED_BANNER.defaultBlockState(), UPDATE_FLAGS);
+        var banner = level.getBlockEntity(bannerPosition);
+        helper.assertTrue(banner != null, "the banner fixture must have a block entity");
+
         level.setBlock(obstacle, Blocks.BEE_NEST.defaultBlockState(), UPDATE_FLAGS);
         var server = level.getServer();
         String coordinate = obstacle.getX() + " " + obstacle.getY() + " " + obstacle.getZ();
@@ -463,6 +476,23 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
                 "the bee must be released alive");
         helper.assertTrue(ledger.stack(obstacle).orElseThrow().top().beforeState().isAir(),
                 "demolition must not recreate a cleared nest");
+        helper.assertTrue(level.getBlockEntity(furnacePosition) == furnace && furnace.getItem(0).getCount() == 3,
+                "a furnace at pavement height must keep its inventory");
+        helper.assertTrue(level.getBlockEntity(bannerPosition) == banner,
+                "a banner in the clearance must remain in place");
+        helper.assertTrue(ledger.stack(furnacePosition).isEmpty() && ledger.stack(bannerPosition).isEmpty(),
+                "preserved blocks must remain outside road ownership");
+        helper.assertTrue(ledger.stack(bannerPosition.below()).isPresent(),
+                "the road must still build beneath the banner");
+
+        var operation = new PlacementOperationId(built.acceptedPlacement().orElseThrow().operationId());
+        var removal = new PlacementRemovalService().remove(
+                operation, RemovalMode.SAFE, new ServerLevelPlacementBlockWorld(level), ledger);
+        helper.assertTrue(removal instanceof PlacementRemovalResult.Success,
+                "safe removal must restore the road footprint");
+        helper.assertTrue(level.getBlockEntity(furnacePosition) == furnace && furnace.getItem(0).getCount() == 3
+                        && level.getBlockEntity(bannerPosition) == banner,
+                "removing the road must also preserve the block entities");
         helper.succeed();
     }
 

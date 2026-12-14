@@ -103,6 +103,7 @@ public final class RoadTransitionPlanPreparer {
             layers.add(new LayeredBlockPlan(tunnel.plan().orElseThrow(),
                     MaterialLayer.TUNNEL, "junction-tunnel", node.id().toString()));
         }
-        return new BlockPlanResult.Success(BlockPlacementPlans.mergeLayered(dimension, layers));
+        return BlockPlacementPlans.preserveSolidBlockEntityFloor(
+                BlockPlacementPlans.mergeLayered(dimension, layers), surfacePlan, world);
     }
 }

@@ -4,6 +4,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.block.BannerBlock;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -102,7 +104,7 @@ public final class RoadClearancePlanner {
                     continue;
                 }
                 var state = world.blockState(position);
-                if (state.isAir()) continue;
+                if (state.isAir() || (offset == 1 && keepsSupportedBanner(state, surface))) continue;
                 if (preservedPosition.test(position)) {
                     // Clearance ends at an existing protected roof or deck.
                     if (state.blocksMotion()) break;
@@ -125,6 +127,11 @@ public final class RoadClearancePlanner {
         return new BlockPlanResult.Success(
                 BlockPlacementPlan.create(surfacePlan.dimension(), targets.values())
         );
+    }
+
+    static boolean keepsSupportedBanner(BlockState state, PlannedBlock surface) {
+        return state.getBlock() instanceof BannerBlock && surface != null
+                && surface.targetState().isFaceSturdy(EmptyBlockGetter.INSTANCE, surface.position(), Direction.UP);
     }
 
     private static boolean clearEdgeVegetation(

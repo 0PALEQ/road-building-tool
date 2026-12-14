@@ -10,8 +10,11 @@ block entities (including crops and surface decorations) restore as air, or as
 their contained fluid when waterlogged. Farmland and dirt paths restore as dirt.
 Full blocks and previously built road layers retain their states. Transaction
 rollback still uses the original states, and blocks with block entities remain
-protected because their contents are not stored by the terrain ledger. Existing
-roads keep the restoration snapshots saved when they were built.
+protected because their contents are not stored by the terrain ledger. Roads can
+build around full-collision blocks at pavement height and beneath standing
+banners when the new surface can support them. The preserved blocks stay outside
+road ownership. Existing roads keep the restoration snapshots saved when they
+were built.
 
 ## Development setup
 

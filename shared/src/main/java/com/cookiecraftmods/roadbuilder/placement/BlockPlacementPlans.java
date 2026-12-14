@@ -2,8 +2,10 @@ package com.cookiecraftmods.roadbuilder.placement;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.Level;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Collection;
 import java.util.List;
@@ -89,5 +91,36 @@ public final class BlockPlacementPlans {
                 .map(cell -> new PlannedBlock(cell.position(), cell.state()))
                 .toList();
         return BlockPlacementPlan.create(dimension, visible);
+    }
+
+    static BlockPlanResult preserveSolidBlockEntityFloor(
+            BlockPlacementPlan plan, BlockPlacementPlan surface, PlacementBlockWorld world
+    ) {
+        Set<BlockPos> preserved = new HashSet<>();
+        for (PlannedBlock block : surface.blocks()) {
+            if (block.targetState().isAir() || block.targetState().hasBlockEntity()) {
+                continue;
+            }
+            BlockPos position = block.position();
+            var existing = world.blockState(position);
+            // A full block can remain at pavement height while the rest of the road is built.
+            if (existing.hasBlockEntity() && world.hasProtectedBlockEntity(position, existing)
+                    && existing.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, position)
+                    && block.targetState().isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, position)) {
+                preserved.add(position);
+            }
+        }
+        if (preserved.isEmpty()) {
+            return new BlockPlanResult.Success(plan);
+        }
+        List<PlannedBlock> retained = plan.blocks().stream()
+                .filter(block -> !preserved.contains(block.position())
+                        || block.targetState().hasBlockEntity()
+                        || !block.targetState().isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, block.position()))
+                .toList();
+        if (retained.isEmpty()) {
+            return new BlockPlanResult.Failure(BlockPlanFailureCode.EXCAVATION_OBSTRUCTED);
+        }
+        return new BlockPlanResult.Success(BlockPlacementPlan.create(plan.dimension(), retained));
     }
 }

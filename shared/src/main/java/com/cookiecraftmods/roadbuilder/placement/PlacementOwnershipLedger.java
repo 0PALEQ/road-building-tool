@@ -17,6 +17,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 public final class PlacementOwnershipLedger {
     private static final Comparator<BlockPos> POSITION_ORDER = Comparator
@@ -192,14 +193,22 @@ public final class PlacementOwnershipLedger {
     }
 
     public Map<BlockPos, PositionChangeStack> positionStacks() {
-        List<BlockPos> orderedPositions = positions.keySet().stream().sorted(POSITION_ORDER).toList();
-        Map<BlockPos, PositionChangeStack> copy = new LinkedHashMap<>(orderedPositions.size());
-        for (BlockPos position : orderedPositions) {
-            copy.put(position, positions.get(position));
-        }
+        Map<BlockPos, PositionChangeStack> copy = new LinkedHashMap<>(positions.size());
+        forEachPositionStackInOrder(copy::put);
         // Keep the detached, ordered snapshot. Map.copyOf rehashes BlockPos keys
         // into a probing table, which is expensive for dense road footprints.
         return Collections.unmodifiableMap(copy);
+    }
+
+    /**
+     * Visits stacks in coordinate order. The visitor must leave the ledger unchanged.
+     */
+    public void forEachPositionStackInOrder(BiConsumer<BlockPos, PositionChangeStack> visitor) {
+        List<Map.Entry<BlockPos, PositionChangeStack>> ordered = new ArrayList<>(positions.entrySet());
+        ordered.sort(Map.Entry.comparingByKey(POSITION_ORDER));
+        for (var entry : ordered) {
+            visitor.accept(entry.getKey(), entry.getValue());
+        }
     }
 
     public Optional<PositionChangeStack> stack(BlockPos position) {
@@ -254,8 +263,7 @@ public final class PlacementOwnershipLedger {
             return;
         }
 
-        Map<BlockPos, PositionChangeStack> candidatePositions =
-                new HashMap<>(positions);
+        Map<BlockPos, PositionChangeStack> candidatePositions = new HashMap<>();
         Map<PlacementOperationId, PlacementOperation> candidateOperations =
                 new HashMap<>(operations);
         Map<RoadMaterializationOwner, PlacementOperationId>
@@ -320,7 +328,7 @@ public final class PlacementOwnershipLedger {
             }
 
             for (BlockPos position : source.positions()) {
-                PositionChangeStack stack = candidatePositions.get(position);
+                PositionChangeStack stack = candidateStack(candidatePositions, position);
                 BlockChangeLayer replaced = stack == null
                         ? null
                         : stack.layer(source.id()).orElse(null);
@@ -345,8 +353,7 @@ public final class PlacementOwnershipLedger {
                 }
                 if (replacementLayers.isEmpty()) {
                     Optional<PositionChangeStack> remaining = stack.remove(source.id()).updatedStack();
-                    if (remaining.isPresent()) candidatePositions.put(position, remaining.orElseThrow());
-                    else candidatePositions.remove(position);
+                    candidatePositions.put(position, remaining.orElse(null));
                     continue;
                 }
                 PositionChangeStack replacement = stack.replace(source.id(), replacementLayers);
@@ -380,8 +387,7 @@ public final class PlacementOwnershipLedger {
         }
 
         changeListener.run();
-        positions.clear();
-        positions.putAll(candidatePositions);
+        applyPositionChanges(candidatePositions);
         operations.clear();
         operations.putAll(candidateOperations);
         materializations.clear();
@@ -390,7 +396,25 @@ public final class PlacementOwnershipLedger {
         revision++;
     }
 
-    private static int prepareMaterializationPatch(
+    // A null candidate represents a removed stack. Missing candidates still read from the ledger.
+    private PositionChangeStack candidateStack(
+            Map<BlockPos, PositionChangeStack> candidates, BlockPos position
+    ) {
+        PositionChangeStack candidate = candidates.get(position);
+        return candidate != null || candidates.containsKey(position) ? candidate : positions.get(position);
+    }
+
+    private void applyPositionChanges(Map<BlockPos, PositionChangeStack> changes) {
+        changes.forEach((position, stack) -> {
+            if (stack == null) {
+                positions.remove(position);
+            } else {
+                positions.put(position, stack);
+            }
+        });
+    }
+
+    private int prepareMaterializationPatch(
             MaterializationPartition patch, PlacementOperationId overlayId, Set<BlockPos> overlayPositions,
             Map<BlockPos, PositionChangeStack> stacks, Map<PlacementOperationId, PlacementOperation> operations,
             Map<RoadMaterializationOwner, PlacementOperationId> owners,
@@ -415,7 +439,7 @@ public final class PlacementOwnershipLedger {
             }
         }
         for (BlockPos position : removed) {
-            PositionChangeStack stack = stacks.get(position);
+            PositionChangeStack stack = candidateStack(stacks, position);
             if (stack == null || !stack.isTop(overlayId) || stack.layer(original.id()).isEmpty()) {
                 throw new IllegalStateException("materialization patch is absent from the position stack");
             }
@@ -446,8 +470,7 @@ public final class PlacementOwnershipLedger {
                     "a materialization rebuild must replace an operation"
             );
         }
-        Map<BlockPos, PositionChangeStack> candidatePositions =
-                new HashMap<>(positions);
+        Map<BlockPos, PositionChangeStack> candidatePositions = new HashMap<>();
         Map<PlacementOperationId, PlacementOperation> candidateOperations =
                 new HashMap<>(operations);
         Map<RoadMaterializationOwner, PlacementOperationId>
@@ -488,20 +511,14 @@ public final class PlacementOwnershipLedger {
                     candidateMaterializations::remove
             );
             for (BlockPos position : replaced.positions()) {
-                PositionChangeStack stack = candidatePositions.get(position);
+                PositionChangeStack stack = candidateStack(candidatePositions, position);
                 if (stack == null || stack.layer(operationId).isEmpty()) {
                     throw new IllegalStateException(
                             "replaced operation is absent at "
                                     + position.toShortString()
                     );
                 }
-                Optional<PositionChangeStack> updated = stack.remove(operationId)
-                        .updatedStack();
-                if (updated.isPresent()) {
-                    candidatePositions.put(position, updated.orElseThrow());
-                } else {
-                    candidatePositions.remove(position);
-                }
+                candidatePositions.put(position, stack.remove(operationId).updatedStack().orElse(null));
                 candidateLayerCount--;
             }
         }
@@ -549,7 +566,7 @@ public final class PlacementOwnershipLedger {
         }
 
         for (BlockPos position : overlay.positions()) {
-            PositionChangeStack stack = candidatePositions.get(position);
+            PositionChangeStack stack = candidateStack(candidatePositions, position);
             BlockChangeLayer overlayLayer = stack == null
                     ? null
                     : stack.layer(overlayOperationId).orElse(null);
@@ -561,15 +578,7 @@ public final class PlacementOwnershipLedger {
             List<MaterializationPartition> covering = partitionsByPosition
                     .getOrDefault(position, List.of());
             if (covering.isEmpty()) {
-                StackRemoval removal = stack.remove(overlayOperationId);
-                if (removal.updatedStack().isPresent()) {
-                    candidatePositions.put(
-                            position,
-                            removal.updatedStack().orElseThrow()
-                    );
-                } else {
-                    candidatePositions.remove(position);
-                }
+                candidatePositions.put(position, stack.remove(overlayOperationId).updatedStack().orElse(null));
                 continue;
             }
 
@@ -618,8 +627,7 @@ public final class PlacementOwnershipLedger {
         }
 
         changeListener.run();
-        positions.clear();
-        positions.putAll(candidatePositions);
+        applyPositionChanges(candidatePositions);
         operations.clear();
         operations.putAll(candidateOperations);
         materializations.clear();

@@ -22,7 +22,6 @@ import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -72,10 +71,6 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
             OWNER_TYPE_KEY,
             OWNER_ID_KEY
     );
-    private static final Comparator<BlockPos> POSITION_ORDER = Comparator
-            .comparingInt((BlockPos position) -> position.getX())
-            .thenComparingInt(BlockPos::getY)
-            .thenComparingInt(BlockPos::getZ);
     private static final ReadLimits DEFAULT_LIMITS = new ReadLimits(
             MAXIMUM_POSITION_COUNT,
             MAXIMUM_TOTAL_LAYER_COUNT,
@@ -214,17 +209,13 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
         }
         tag.putInt(SCHEMA_VERSION_KEY, CURRENT_SCHEMA_VERSION);
 
-        List<Map.Entry<BlockPos, PositionChangeStack>> entries = new ArrayList<>(
-                compatibleLedger.positionStacks().entrySet()
-        );
-        entries.sort(Map.Entry.comparingByKey(POSITION_ORDER));
         ListTag ownership = new ListTag();
-        for (Map.Entry<BlockPos, PositionChangeStack> entry : entries) {
+        compatibleLedger.forEachPositionStackInOrder((position, stack) -> {
             CompoundTag positionTag = new CompoundTag();
-            positionTag.putLong(POSITION_KEY, entry.getKey().asLong());
+            positionTag.putLong(POSITION_KEY, position.asLong());
 
             ListTag layers = new ListTag();
-            for (BlockChangeLayer layer : entry.getValue().layers()) {
+            for (BlockChangeLayer layer : stack.layers()) {
                 CompoundTag layerTag = new CompoundTag();
                 RoadNbtIo.putUuid(layerTag, OPERATION_KEY, layer.operationId().value());
                 layerTag.put(BEFORE_STATE_KEY, StrictBlockStateNbtCodec.write(layer.beforeState()));
@@ -233,7 +224,7 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
             }
             positionTag.put(LAYERS_KEY, layers);
             ownership.add(positionTag);
-        }
+        });
         tag.put(OWNERSHIP_KEY, ownership);
 
         ListTag materializations = new ListTag();

@@ -22,6 +22,7 @@ public final class RoadPathCrossingAnalyzer {
     private static final double ENDPOINT_TOLERANCE = 1.0e-6;
     private static final double PARALLEL_TOLERANCE = 1.0e-12;
     private static final double DUPLICATE_FRACTION_TOLERANCE = 1.0e-5;
+    private static final int CHORDS_PER_GROUP = 32;
 
     public List<RoadCrossingCandidate> analyze(
             ReferenceGeometry proposed,
@@ -62,43 +63,15 @@ public final class RoadPathCrossingAnalyzer {
                     existing.referenceGeometry(),
                     maximumChordLength
             );
+            List<ChordGroup> existingGroups = groupChords(existingChords);
             for (Chord first : proposedChords) {
-                for (Chord second : existingChords) {
-                    Intersection intersection = intersect(first, second);
-                    if (intersection == null
-                            || !strictInterior(intersection.firstFraction())
-                            || !strictInterior(intersection.secondFraction())) {
+                for (ChordGroup group : existingGroups) {
+                    if (!group.overlaps(first)) {
                         continue;
                     }
-                    PathSample proposedSample = proposed.sample(
-                            intersection.firstFraction() * proposed.length()
-                    );
-                    PathSample existingSample = existing.referenceGeometry().sample(
-                            intersection.secondFraction()
-                                    * existing.referenceGeometry().length()
-                    );
-                    double verticalGap = Math.abs(
-                            proposedSample.position().y()
-                                    - existingSample.position().y()
-                    );
-                    if (verticalGap > maximumVerticalGap) {
-                        continue;
+                    for (Chord second : group.chords()) {
+                        addInteriorCrossing(proposed, existing, first, second, maximumVerticalGap, seen, result);
                     }
-                    CandidateKey key = new CandidateKey(
-                            existing.id(),
-                            quantize(intersection.firstFraction()),
-                            quantize(intersection.secondFraction())
-                    );
-                    if (!seen.add(key)) {
-                        continue;
-                    }
-                    result.add(new RoadCrossingCandidate(
-                            existing.id(),
-                            existingSample.position(),
-                            intersection.firstFraction(),
-                            intersection.secondFraction(),
-                            verticalGap
-                    ));
                 }
             }
             addEndpointJunction(
@@ -121,6 +94,52 @@ public final class RoadPathCrossingAnalyzer {
             );
         }
         return normalizeCrossings(proposed, result);
+    }
+
+    private static void addInteriorCrossing(
+            ReferenceGeometry proposed, RoadSegment existing, Chord first, Chord second,
+            double maximumVerticalGap, Set<CandidateKey> seen, List<RoadCrossingCandidate> result
+    ) {
+        Intersection intersection = intersect(first, second);
+        if (intersection == null
+                || !strictInterior(intersection.firstFraction())
+                || !strictInterior(intersection.secondFraction())) {
+            return;
+        }
+        ReferenceGeometry crossed = existing.referenceGeometry();
+        PathSample proposedSample = proposed.sample(intersection.firstFraction() * proposed.length());
+        PathSample crossedSample = crossed.sample(intersection.secondFraction() * crossed.length());
+        double verticalGap = Math.abs(proposedSample.position().y() - crossedSample.position().y());
+        if (verticalGap > maximumVerticalGap) {
+            return;
+        }
+        CandidateKey key = new CandidateKey(existing.id(), quantize(intersection.firstFraction()),
+                quantize(intersection.secondFraction()));
+        if (seen.add(key)) {
+            result.add(new RoadCrossingCandidate(existing.id(), crossedSample.position(),
+                    intersection.firstFraction(), intersection.secondFraction(), verticalGap));
+        }
+    }
+
+    private static List<ChordGroup> groupChords(List<Chord> chords) {
+        // Keep path order so crossings on chord boundaries are deduplicated as before.
+        List<ChordGroup> groups = new ArrayList<>();
+        for (int start = 0; start < chords.size(); start += CHORDS_PER_GROUP) {
+            List<Chord> group = chords.subList(start, Math.min(start + CHORDS_PER_GROUP, chords.size()));
+            Chord first = group.get(0);
+            double minX = first.minX();
+            double maxX = first.maxX();
+            double minZ = first.minZ();
+            double maxZ = first.maxZ();
+            for (Chord chord : group) {
+                minX = Math.min(minX, chord.minX());
+                maxX = Math.max(maxX, chord.maxX());
+                minZ = Math.min(minZ, chord.minZ());
+                maxZ = Math.max(maxZ, chord.maxZ());
+            }
+            groups.add(new ChordGroup(group, minX, maxX, minZ, maxZ));
+        }
+        return groups;
     }
 
     private static List<RoadCrossingCandidate> normalizeCrossings(
@@ -364,6 +383,13 @@ public final class RoadPathCrossingAnalyzer {
             this(start, end, startFraction, endFraction,
                     Math.min(start.x(), end.x()), Math.max(start.x(), end.x()),
                     Math.min(start.z(), end.z()), Math.max(start.z(), end.z()));
+        }
+    }
+
+    private record ChordGroup(List<Chord> chords, double minX, double maxX, double minZ, double maxZ) {
+        boolean overlaps(Chord chord) {
+            return chord.maxX() >= minX && chord.minX() <= maxX
+                    && chord.maxZ() >= minZ && chord.minZ() <= maxZ;
         }
     }
 
