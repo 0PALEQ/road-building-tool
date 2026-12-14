@@ -1741,7 +1741,8 @@ public final class RoadStructurePlanner {
                 boolean unclassifiedFill = state.is(Blocks.DIRT)
                         && (materialized == null || !materialized.hasKnownRoadSurface(position));
                 if (ownSupport || unclassifiedFill) continue;
-                boolean roadSurface = materialized == null || !materialized.isSolidBaseFoundation(position);
+                boolean roadSurface = materialized == null || (!materialized.isSolidBaseFoundation(position)
+                        && !materialized.isQuayFoundation(position, state));
                 Ground ground = new Ground(position, true, fluidEncountered, roadSurface);
                 cache.put(key, ground);
                 return ground;

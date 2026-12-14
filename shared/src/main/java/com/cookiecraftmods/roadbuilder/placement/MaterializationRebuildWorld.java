@@ -51,6 +51,7 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
     private final Map<RoadMaterializationOwner, Optional<Set<BlockPos>>> surfaceFootprints = new HashMap<>();
     private final Map<RoadMaterializationOwner, Map<Long, Integer>> surfaceHeights = new HashMap<>();
     private final Map<RoadMaterializationOwner, RoadStructureProfile> laneProfiles = new HashMap<>();
+    private final Map<RoadMaterializationOwner, Boolean> quayOwners = new HashMap<>();
     private final Map<BlockPos, BlockState> restoredStates = new HashMap<>();
     private Map<Long, Integer> restorationHeights;
 
@@ -445,6 +446,18 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
         BlockState cap = blockState(above);
         return (cap.blocksMotion() || cap.getBlock() instanceof net.minecraft.world.level.block.SlabBlock)
                 && cap.getFluidState().isEmpty() && sharesRoadMaterialization(above, position);
+    }
+
+    boolean isQuayFoundation(BlockPos position, BlockState state) {
+        if (network == null || !state.is(Blocks.POLISHED_ANDESITE)) return false;
+        var layer = retainedLayer(position);
+        var owner = layer == null ? null : materializationOwner(layer);
+        if (owner == null || !quayOwners.computeIfAbsent(owner, key -> ownerSegments(key).stream().anyMatch(segment ->
+                segment.presetSnapshot().structure().quaySide() != RoadStructureSettings.QuaySide.NONE))) {
+            return false;
+        }
+        return surfaceFootprints.computeIfAbsent(owner, this::surfaceFootprint)
+                .map(footprint -> !footprint.contains(position)).orElse(false);
     }
 
     int surfaceY(RoadMaterializationOwner owner, BlockPos position) {

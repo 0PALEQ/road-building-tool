@@ -467,6 +467,39 @@ class IncrementalPlacementJobServiceTest {
     }
 
     @Test
+    void blockedRollbackKeepsItsProgressAndOnlyCheckpointsChanges() {
+        Fixture fixture = fixture();
+        var service = new IncrementalPlacementJobService(1);
+        var job = assertInstanceOf(IncrementalPlacementJobService.EnqueueResult.Queued.class,
+                service.enqueueIfExpensive(PLAYER_ID, OPERATION_ID, fixture.plan,
+                        Optional.of(RoadMaterializationOwner.segment(fixture.mutation.placedSegments().get(0).id())),
+                        List.of(), fixture.mutation, fixture.world, fixture.ledger, fixture.graph, fixture.jobs)).job();
+        for (PlannedBlock block : fixture.plan.blocks()) {
+            fixture.world.states.put(block.position(), block.targetState());
+        }
+        fixture.world.rejectedRestoration = position(1);
+        job = job.quarantine(null, "placement finalization failed").rollbackFailedPlacement();
+
+        var blocked = service.tick(job, 3, fixture.world, fixture.ledger, fixture.graph);
+        assertEquals(IncrementalPlacementJobService.TickOutcome.QUARANTINED, blocked.outcome());
+        assertEquals(2, blocked.job().cursor());
+        assertEquals(Blocks.DIRT.defaultBlockState(), fixture.world.blockState(position(2)));
+        var retry = service.tick(blocked.job(), 1, fixture.world, fixture.ledger, fixture.graph);
+        assertEquals(IncrementalPlacementJobService.TickOutcome.SKIPPED, retry.outcome());
+        assertEquals(blocked.job(), retry.job());
+        assertEquals(1, retry.examinedTransitions());
+
+        assertEquals(3, retry.job().restartForWorldReconciliation().cursor(),
+                "recovery must recheck the full rollback after a restart");
+        fixture.world.rejectedRestoration = null;
+        var recovered = service.tick(retry.job(), 2, fixture.world, fixture.ledger, fixture.graph);
+        assertEquals(IncrementalPlacementJobService.TickOutcome.CANCELLED, recovered.outcome());
+        for (int index = 0; index < 3; index++) {
+            assertEquals(Blocks.DIRT.defaultBlockState(), fixture.world.blockState(position(index)));
+        }
+    }
+
+    @Test
     void smallPlacementKeepsTheSynchronousFallbackAvailable() {
         Fixture fixture = fixture();
         IncrementalPlacementJobService service =
@@ -582,6 +615,7 @@ class IncrementalPlacementJobServiceTest {
 
     private static final class MapWorld implements PlacementBlockWorld {
         private final Map<BlockPos, BlockState> states = new HashMap<>();
+        private BlockPos rejectedRestoration;
         private boolean disturbLaterCellOnOrdinaryWrite;
         private int ordinaryWrites;
         private int constructionWrites;
@@ -627,6 +661,11 @@ class IncrementalPlacementJobServiceTest {
             constructionWrites++;
             states.put(position.immutable(), state);
             return true;
+        }
+
+        @Override
+        public boolean setBlockStateForRestoration(BlockPos position, BlockState state) {
+            return !position.equals(rejectedRestoration) && setBlockState(position, state);
         }
     }
 }

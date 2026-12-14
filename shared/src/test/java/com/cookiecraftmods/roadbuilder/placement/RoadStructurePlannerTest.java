@@ -1936,6 +1936,53 @@ class RoadStructurePlannerTest {
     }
 
     @Test
+    void anApproachCanUseAQuayWallAsSupportWithoutReducingClearanceOverPavement() {
+        var world = new MapWorld(63);
+        var limits = ConstructionLimits.defaults();
+        var quay = new RoadStructureSettings(RoadStructureSettings.Type.BASIC, false,
+                RoadStructureSettings.QuaySide.LEFT, false);
+        var bands = List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3,
+                MinecraftIds.id("minecraft", "polished_andesite")));
+        var host = lampSegment(bands, new StraightGeometry(
+                new RoadPoint(0.5, 70, 0.5), new RoadPoint(22.5, 70, 0.5)), quay);
+        var hostSurface = success(new StraightRoadSegmentMaterializer().plan(Level.OVERWORLD, host, limits));
+        var pavement = hostSurface.positions().stream()
+                .filter(pos -> pos.getX() == 10 && pos.getZ() == 0).findFirst().orElseThrow();
+        var wall = pavement.north(2).below();
+        var andesite = Blocks.POLISHED_ANDESITE.defaultBlockState();
+        var hostPlan = BlockPlacementPlan.create(Level.OVERWORLD, List.of(
+                new PlannedBlock(pavement, andesite), new PlannedBlock(wall, andesite)));
+        var ledger = new PlacementOwnershipLedger(Level.OVERWORLD);
+        var committer = new BlockPlanCommitter();
+        var owner = RoadMaterializationOwner.segment(host.id());
+        assertInstanceOf(PlacementCommitResult.Success.class,
+                committer.commit(committer.nextOperationId(), owner, hostPlan, world, ledger));
+        var snapshot = new RoadGraphSnapshot(Level.OVERWORLD, 1, Map.of(), Map.of(),
+                Map.of(host.id(), host), Map.of(), Map.of());
+        var view = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), snapshot);
+
+        assertTrue(view.isMaterializedRoadPosition(wall), "ownership still protects the quay wall");
+        var approaches = List.of(wall.above(3), pavement.above(3));
+        var planner = new RoadStructurePlanner();
+        for (BlockPos floor : approaches) {
+            var geometry = new StraightGeometry(new RoadPoint(9.5, floor.getY(), floor.getZ() + 0.5),
+                    new RoadPoint(11.5, floor.getY(), floor.getZ() + 0.5));
+            var surface = BlockPlacementPlan.create(Level.OVERWORLD,
+                    List.of(new PlannedBlock(floor, Blocks.GRAY_CONCRETE.defaultBlockState())));
+            var result = planner.addStructures(surface, view, List.of(new RoadStructurePlanner.StructureSpan(
+                    geometry, 1, List.of(), RoadStructureSettings.BASIC, null)),
+                    view::isMaterializedRoadPosition, limits.maximumAffectedBlocks());
+            if (floor.equals(wall.above(3))) {
+                var plan = success(result);
+                assertBlock(plan, floor, Blocks.GRAY_CONCRETE);
+                assertFalse(plan.positions().contains(wall));
+            } else {
+                assertEquals(new BlockPlanResult.Failure(BlockPlanFailureCode.EXCAVATION_OBSTRUCTED), result);
+            }
+        }
+    }
+
+    @Test
     void aLowerJunctionApproachKeepsTheSupportedShoulderOfTheConnectedRoad() {
         var world = new MapWorld(63);
         var pavement = Blocks.GRAY_CONCRETE.defaultBlockState();

@@ -245,6 +245,9 @@ public final class IncrementalPlacementJobService {
             examined = batch.examinedTransitions();
         }
         if (job.phase() == ConstructionJobPhase.QUARANTINED) {
+            if (job.equals(suppliedJob)) {
+                return new TickResult(suppliedJob, TickOutcome.SKIPPED, examined, false);
+            }
             logQuarantine(job);
             return new TickResult(
                     job,

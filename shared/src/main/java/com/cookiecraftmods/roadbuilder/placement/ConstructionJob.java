@@ -203,19 +203,25 @@ public record ConstructionJob(
         );
     }
 
-        public ConstructionJob rollbackFailedPlacement() {
+    public ConstructionJob rollbackFailedPlacement() {
         if (action != ConstructionJobAction.PLACE
                 || phase != ConstructionJobPhase.QUARANTINED) {
             throw new IllegalStateException(
                     "only a quarantined placement can enter failed-placement cleanup"
             );
         }
+        int rollbackCursor = hasPlacementRollbackConflict() ? cursor : transitions.size();
         return with(
-                transitions.isEmpty()
+                rollbackCursor == 0
                         ? ConstructionJobPhase.CANCELLED
                         : ConstructionJobPhase.CANCELLING,
-                transitions.size()
+                rollbackCursor
         );
+    }
+
+    private boolean hasPlacementRollbackConflict() {
+        return action == ConstructionJobAction.PLACE && cursor > 0 && conflictPosition.isPresent()
+                && transitions.get(cursor - 1).position().equals(conflictPosition.orElseThrow());
     }
 
     ConstructionJob resumeQuarantinedRemoval(int nextCursor) {
@@ -255,7 +261,7 @@ public record ConstructionJob(
                     with(ConstructionJobPhase.APPLYING, 0);
             case CANCELLING, CANCELLED ->
                     with(ConstructionJobPhase.CANCELLING, transitions.size());
-            case QUARANTINED -> recoverableUpdateDrivenSourceConflict()
+            case QUARANTINED -> hasPlacementRollbackConflict() || recoverableUpdateDrivenSourceConflict()
                     ? with(
                             ConstructionJobPhase.CANCELLING,
                             transitions.size()
