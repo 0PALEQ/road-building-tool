@@ -224,6 +224,8 @@ public final class RoadMaterializationPlanner {
         }
         BlockPlacementPlan structurePlan = structured.plan();
         Set<BlockPos> structurePositions = BlockPositionSets.copyOf(structurePlan.positions());
+        Set<BlockPos> railings = BlockPositionSets.nonAirTargets(structurePlan, block ->
+                structurePlanner.isBarrier(block.targetState()) || structurePlanner.isBarrierCap(block.targetState()));
         materialLayers.add(new LayeredBlockPlan(
                 structurePlan,
                 MaterialLayer.ROAD_STRUCTURE,
@@ -234,8 +236,7 @@ public final class RoadMaterializationPlanner {
                 mergedSurface,
                 segments,
                 world,
-                existingRoadPosition,
-                limits.maximumAffectedBlocks()
+                existingRoadPosition, limits.maximumAffectedBlocks(), true, railings
         );
         if (tunnels.plan().isEmpty()) {
             return new PlannedRoads(new BlockPlanResult.Failure(BlockPlanFailureCode.BLOCK_LIMIT_EXCEEDED), Set.of());
@@ -243,9 +244,11 @@ public final class RoadMaterializationPlanner {
         BlockPlanResult clearance = clearancePlanner.addClearance(
                 mergedSurface,
                 world,
+                RoadClearancePlanner.DEFAULT_CLEARANCE_HEIGHT,
                 position -> existingRoadPosition.test(position)
                         || tunnels.protectedRoofPositions().contains(position)
                         || structurePositions.contains(position),
+                railings,
                 limits.maximumAffectedBlocks()
         );
         if (!(clearance instanceof BlockPlanResult.Success cleared)) {

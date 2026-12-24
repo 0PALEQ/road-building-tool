@@ -40,6 +40,8 @@ import com.cookiecraftmods.roadbuilder.networking.ConstructionJobCancelC2SPacket
 import com.cookiecraftmods.roadbuilder.networking.ConstructionJobProgressS2CPacket;
 import com.cookiecraftmods.roadbuilder.networking.PlacementResultCode;
 import com.cookiecraftmods.roadbuilder.networking.PlacementResultS2CPacket;
+import com.cookiecraftmods.roadbuilder.networking.ClearancePromptS2CPacket;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import com.cookiecraftmods.roadbuilder.networking.RemovalIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.RemovalRequestAction;
 import com.cookiecraftmods.roadbuilder.networking.RemovalResultCode;
@@ -116,6 +118,8 @@ public final class StraightRoadToolController {
     private StraightRoadPreviewProblem previewProblem = StraightRoadPreviewProblem.none();
 
     private UUID pendingPlacementRequestId;
+    private ConfirmScreen clearanceScreen;
+    private ClearancePromptS2CPacket activePrompt;
     private ResourceLocation pendingPlacementDimension;
     private boolean pendingCrosswalkToggle;
     private boolean pendingDirectionInversion;
@@ -160,6 +164,7 @@ public final class StraightRoadToolController {
     public void tick(Minecraft client, boolean modeActive) {
         Objects.requireNonNull(client, "client");
         observeConnection(client.getConnection());
+        updateClearancePrompt(client, modeActive);
         discoverActivePlacementJob(client);
         discoverActiveRemovalJob(client);
         sendRequestedPlacementJobCancellation(client);
@@ -1587,6 +1592,45 @@ public final class StraightRoadToolController {
                 : RemovalUiPhase.EXECUTE_PENDING;
     }
 
+    private boolean matchesPlacement(Minecraft client, UUID requestId) {
+        if (client.level == null) return false;
+        var dimension = client.level.dimension().location();
+        return requestId.equals(pendingPlacementRequestId) && dimension.equals(pendingPlacementDimension)
+                || segmentBatch != null && requestId.equals(segmentBatch.request) && dimension.equals(segmentBatch.dimension);
+    }
+
+    private void updateClearancePrompt(Minecraft client, boolean modeActive) {
+        if (activePrompt != null && (client.screen != clearanceScreen || !modeActive
+                || !matchesPlacement(client, activePrompt.requestId())
+                || RoadBuilderClientNetworking.placementResult(activePrompt.requestId()).isPresent())) {
+            answerClearance(client, false);
+        }
+        var prompt = RoadBuilderClientNetworking.takeClearancePrompt();
+        if (prompt == null) return;
+        if (!modeActive || client.screen != null || !matchesPlacement(client, prompt.requestId())) {
+            RoadBuilderClientNetworking.answerClearance(prompt, false);
+            return;
+        }
+        activePrompt = prompt;
+        clearanceScreen = new ConfirmScreen(confirmed -> answerClearance(client, confirmed),
+                Component.translatable("screen.roadbuilder.clearance.title"),
+                Component.translatable("screen.roadbuilder.clearance.warning", prompt.count()),
+                Component.translatable("screen.roadbuilder.clearance.delete").withStyle(net.minecraft.ChatFormatting.RED),
+                Component.translatable("gui.cancel"));
+        client.setScreen(clearanceScreen);
+        clearanceScreen.setDelay(10);
+    }
+
+    private void answerClearance(Minecraft client, boolean confirmed) {
+        var prompt = activePrompt;
+        if (prompt == null) return;
+        activePrompt = null;
+        RoadBuilderClientNetworking.answerClearance(prompt, confirmed && client.screen == clearanceScreen
+                && matchesPlacement(client, prompt.requestId()));
+        if (client.screen == clearanceScreen) client.setScreen(null);
+        clearanceScreen = null;
+    }
+
     private void processPlacementResult(Minecraft client) {
         if (pendingPlacementRequestId == null) {
             return;
@@ -2757,6 +2801,10 @@ public final class StraightRoadToolController {
             return;
         }
         if (batch.request != null) {
+            if (activePrompt != null && batch.request.equals(activePrompt.requestId())) {
+                batch.waitTicks = 0;
+                return;
+            }
             if (++batch.waitTicks >= 200) {
                 failSegmentBatch(client, Component.translatable("message.roadbuilder.segment_batch_timeout"));
             }

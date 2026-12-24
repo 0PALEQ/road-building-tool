@@ -10,6 +10,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,9 +78,8 @@ public final class PlacementOwnershipLedger {
 
         for (Map.Entry<BlockPos, PositionChangeStack> entry : suppliedStacks.entrySet()) {
             BlockPos position = Objects.requireNonNull(entry.getKey(), "suppliedStacks contains null position").immutable();
-            PositionChangeStack stack = PositionChangeStack.restore(
-                    Objects.requireNonNull(entry.getValue(), "suppliedStacks contains null stack").layers()
-            );
+            // Stacks are immutable. Keep shared histories shared when loading grouped saves.
+            PositionChangeStack stack = Objects.requireNonNull(entry.getValue(), "suppliedStacks contains null stack");
             if (stack.layers().size() > ledger.limits.maximumStackDepth()) {
                 throw new IllegalArgumentException("Restored ownership stack depth exceeds its limit");
             }
@@ -198,6 +198,14 @@ public final class PlacementOwnershipLedger {
         // Keep the detached, ordered snapshot. Map.copyOf rehashes BlockPos keys
         // into a probing table, which is expensive for dense road footprints.
         return Collections.unmodifiableMap(copy);
+    }
+
+    public void forEachPositionStack(BiConsumer<BlockPos, PositionChangeStack> visitor) {
+        positions.forEach(visitor);
+    }
+
+    public Iterator<Map.Entry<BlockPos, PositionChangeStack>> positionStackIterator() {
+        return Collections.unmodifiableMap(positions).entrySet().iterator();
     }
 
     /**

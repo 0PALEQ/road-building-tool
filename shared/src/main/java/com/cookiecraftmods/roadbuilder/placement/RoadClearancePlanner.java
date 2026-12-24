@@ -75,6 +75,13 @@ public final class RoadClearancePlanner {
             Predicate<BlockPos> preservedPosition,
             int maximumAffectedBlocks
     ) {
+        return addClearance(surfacePlan, world, clearanceHeight, preservedPosition, Set.of(), maximumAffectedBlocks);
+    }
+
+    BlockPlanResult addClearance(
+            BlockPlacementPlan surfacePlan, PlacementBlockWorld world, int clearanceHeight,
+            Predicate<BlockPos> preservedPosition, Set<BlockPos> plannedRailings, int maximumAffectedBlocks
+    ) {
         Objects.requireNonNull(surfacePlan, "surfacePlan");
         Objects.requireNonNull(world, "world");
         Objects.requireNonNull(preservedPosition, "preservedPosition");
@@ -100,7 +107,7 @@ public final class RoadClearancePlanner {
             }
             for (int offset = 1; offset <= clearanceHeight; offset++) {
                 BlockPos position = surface.position().above(offset);
-                if (targets.containsKey(position)) {
+                if (targets.containsKey(position) || plannedRailings.contains(position)) {
                     continue;
                 }
                 var state = world.blockState(position);

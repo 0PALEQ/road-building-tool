@@ -2,7 +2,6 @@ package com.cookiecraftmods.roadbuilder.placement;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.CarpetBlock;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ArrayList;
@@ -127,10 +126,16 @@ public final class BlockPlanCommitter {
         long ledgerRevision = ledger.revision();
 
         Map<BlockPos, BlockState> beforeStates = new LinkedHashMap<>(plan.affectedBlockCount());
+        var clearance = world.blockEntityClearance();
         for (PlannedBlock block : plan.blocks()) {
             BlockPos position = block.position();
             BlockState beforeState = world.blockState(position);
             PlacementCommitFailureCode unsupported = unsupportedTransition(world, position, beforeState, block.targetState());
+            if (unsupported == PlacementCommitFailureCode.CURRENT_BLOCK_ENTITY_UNSUPPORTED && clearance != null
+                    && clearance.include(position, beforeState, block.targetState())) {
+                beforeStates.put(position, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState());
+                continue;
+            }
             if (unsupported != null) {
                 com.cookiecraftmods.roadbuilder.RoadBuilder.LOGGER.warn(
                         "Rejected placement transition: code={}, position={}, before={}, target={}",
@@ -140,6 +145,10 @@ public final class BlockPlanCommitter {
             beforeStates.put(position, beforeState);
         }
 
+        if (clearance != null) {
+            var failure = clearance.finish();
+            if (failure != null) return PlacementCommitResult.Failure.withoutPosition(failure);
+        }
         List<PlannedBlock> writeOrder = new ArrayList<>(plan.blocks());
         writeOrder.sort(SAFE_WRITE_ORDER);
         List<AppliedWrite> appliedWrites = new ArrayList<>();
@@ -279,7 +288,8 @@ public final class BlockPlanCommitter {
         try {
             Map<BlockPos, BlockState> restorationStates = new LinkedHashMap<>(beforeStates);
             restorationStates.replaceAll((position, state) ->
-                    state.is(Blocks.BEE_NEST) || (!restorationOverlay && ledger.stack(position).isEmpty())
+                    TerrainRestorationPolicy.restoresBlockEntityOnRollback(state)
+                            || (!restorationOverlay && ledger.stack(position).isEmpty())
                             ? TerrainRestorationPolicy.restorationState(state) : state);
             if (owner == null) {
                 ledger.recordPlacement(

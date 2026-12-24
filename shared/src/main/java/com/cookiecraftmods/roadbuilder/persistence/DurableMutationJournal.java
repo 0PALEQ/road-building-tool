@@ -53,7 +53,7 @@ public final class DurableMutationJournal {
         }
     }
 
-    private static void replaceCheckpoint(Path temporary, Path target) throws IOException {
+    static void replaceCheckpoint(Path temporary, Path target) throws IOException {
         for (int attempt = 0; ; attempt++) {
             try {
                 try {

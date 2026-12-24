@@ -11,7 +11,6 @@ import com.cookiecraftmods.roadbuilder.persistence.DurableMutationJournal;
 import com.cookiecraftmods.roadbuilder.networking.RoadGraphPacketCodecs;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ArrayList;
@@ -115,6 +114,7 @@ public final class IncrementalPlacementJobService {
 
         List<ConstructionJobBlockTransition> transitions =
                 new ArrayList<>(plan.affectedBlockCount());
+        var clearance = world.blockEntityClearance();
         for (PlannedBlock block : plan.blocks()) {
             BlockPos position = block.position();
             BlockState before = world.blockState(position);
@@ -124,6 +124,12 @@ public final class IncrementalPlacementJobService {
                     before,
                     block.targetState()
             );
+            if (unsupported == PlacementCommitFailureCode.CURRENT_BLOCK_ENTITY_UNSUPPORTED && clearance != null
+                    && clearance.include(position, before, block.targetState())) {
+                transitions.add(new ConstructionJobBlockTransition(position,
+                        net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), block.targetState()));
+                continue;
+            }
             if (unsupported != null) {
                 RoadBuilder.LOGGER.warn(
                         "Rejected incremental placement transition: code={}, position={}, before={}, target={}",
@@ -172,6 +178,10 @@ public final class IncrementalPlacementJobService {
             );
         } catch (IllegalArgumentException metadataLimit) {
             return EnqueueResult.immediate();
+        }
+        if (clearance != null) {
+            var failure = clearance.finish();
+            if (failure != null) return EnqueueResult.failure(failure, null);
         }
         try {
             jobs.add(job);
@@ -318,7 +328,8 @@ public final class IncrementalPlacementJobService {
             // Only the published terrain baseline is simplified; overlapping roads
             // must retain their exact materialization (including slabs and stairs).
             BlockState before = transition.beforeState();
-            beforeStates.put(transition.position(), before.is(Blocks.BEE_NEST) || ledger.stack(transition.position()).isEmpty()
+            beforeStates.put(transition.position(),
+                    TerrainRestorationPolicy.restoresBlockEntityOnRollback(before) || ledger.stack(transition.position()).isEmpty()
                     ? TerrainRestorationPolicy.restorationState(before) : before);
         }
         BlockPlacementPlan plan = BlockPlacementPlan.create(

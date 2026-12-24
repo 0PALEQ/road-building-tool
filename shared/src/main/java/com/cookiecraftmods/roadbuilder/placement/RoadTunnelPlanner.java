@@ -39,12 +39,13 @@ public final class RoadTunnelPlanner {
             Predicate<BlockPos> existingRoadPosition,
             int maximumAffectedBlocks
     ) {
-        return addTunnels(surfacePlan, segments, world, existingRoadPosition, maximumAffectedBlocks, true);
+        return addTunnels(surfacePlan, segments, world, existingRoadPosition, maximumAffectedBlocks, true, Set.of());
     }
 
     Result addTunnels(
             BlockPlacementPlan surfacePlan, List<RoadSegment> segments, PlacementBlockWorld world,
-            Predicate<BlockPos> existingRoadPosition, int maximumAffectedBlocks, boolean detectLegacyTunnels
+            Predicate<BlockPos> existingRoadPosition, int maximumAffectedBlocks, boolean detectLegacyTunnels,
+            Set<BlockPos> plannedRailings
     ) {
         Objects.requireNonNull(surfacePlan, "surfacePlan");
         segments = List.copyOf(Objects.requireNonNull(segments, "segments"));
@@ -88,7 +89,7 @@ public final class RoadTunnelPlanner {
             for (int offset = 1; offset <= FREE_HEIGHT; offset++) {
                 BlockPos clearance = surface.position().above(offset);
                 BlockState state = world.blockState(clearance);
-                if (existingRoadPosition.test(clearance)
+                if (plannedRailings.contains(clearance) || existingRoadPosition.test(clearance)
                         || state.isAir() || world.hasProtectedBlockEntity(clearance, state)) {
                     continue;
                 }

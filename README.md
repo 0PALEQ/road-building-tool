@@ -9,12 +9,22 @@ New roads record stable terrain for demolition: non-full collision blocks withou
 block entities (including crops and surface decorations) restore as air, or as
 their contained fluid when waterlogged. Farmland and dirt paths restore as dirt.
 Full blocks and previously built road layers retain their states. Transaction
-rollback still uses the original states, and blocks with block entities remain
-protected because their contents are not stored by the terrain ledger. Roads can
-build around full-collision blocks at pavement height and beneath standing
-banners when the new surface can support them. The preserved blocks stay outside
-road ownership. Existing roads keep the restoration snapshots saved when they
-were built.
+rollback uses the original states. Roads can build around full-collision blocks
+at pavement height and beneath standing banners when the new surface can support
+them. The preserved blocks stay outside road ownership.
+
+If construction must replace a protected block entity, the server asks the
+builder to confirm the number of affected blocks. This works across mods and
+includes stuff with custom data. The server checks the positions, states
+and saved data again before removal. Cancelling the prompt leaves the world
+unchanged. Confirmed deletions are permanent, even if construction fails, is
+cancelled or the road is later demolished. Unreadable data and unbreakable
+blocks remain protected. Existing roads keep their saved restoration snapshots.
+
+Placement saves now group positions with identical block histories. The mod reads
+ownership formats 1 and 2 and writes format 3 when road history changes. Back up
+your world before upgrading if you plan to return to an older build. Older
+builds cannot edit roads saved in format 3.
 
 ## Development setup
 

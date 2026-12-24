@@ -448,26 +448,31 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
                 && cap.getFluidState().isEmpty() && sharesRoadMaterialization(above, position);
     }
 
-    boolean isQuayFoundation(BlockPos position, BlockState state) {
-        if (network == null || !state.is(Blocks.POLISHED_ANDESITE)) return false;
+    boolean isBelowOrBesideQuay(BlockPos position) {
+        if (network == null) return false;
         var layer = retainedLayer(position);
         var owner = layer == null ? null : materializationOwner(layer);
         if (owner == null || !quayOwners.computeIfAbsent(owner, key -> ownerSegments(key).stream().anyMatch(segment ->
                 segment.presetSnapshot().structure().quaySide() != RoadStructureSettings.QuaySide.NONE))) {
             return false;
         }
-        return surfaceFootprints.computeIfAbsent(owner, this::surfaceFootprint)
-                .map(footprint -> !footprint.contains(position)).orElse(false);
+        if (surfaceFootprints.computeIfAbsent(owner, this::surfaceFootprint).isEmpty()) return false;
+        return position.getY() < surfaceHeights(owner).getOrDefault(
+                columnKey(position.getX(), position.getZ()), Integer.MAX_VALUE);
     }
 
     int surfaceY(RoadMaterializationOwner owner, BlockPos position) {
+        return surfaceHeights(owner).getOrDefault(columnKey(position.getX(), position.getZ()), minimumBuildHeight());
+    }
+
+    private Map<Long, Integer> surfaceHeights(RoadMaterializationOwner owner) {
         return surfaceHeights.computeIfAbsent(owner, key -> {
             Map<Long, Integer> heights = new HashMap<>();
             surfaceFootprints.computeIfAbsent(key, this::surfaceFootprint).ifPresent(positions ->
                     positions.forEach(surface -> heights.merge(columnKey(surface.getX(), surface.getZ()),
                             surface.getY(), Math::min)));
             return heights;
-        }).getOrDefault(columnKey(position.getX(), position.getZ()), minimumBuildHeight());
+        });
     }
 
     private RoadMaterializationOwner materializationOwner(BlockChangeLayer layer) {
@@ -585,6 +590,16 @@ public final class MaterializationRebuildWorld implements PlacementBlockWorld {
     @Override
     public boolean canClearBeeNest(BlockPos position, BlockState state) {
         return world.canClearBeeNest(position, state);
+    }
+
+    @Override
+    public BlockEntityClearance blockEntityClearance() {
+        return world.blockEntityClearance();
+    }
+
+    @Override
+    public boolean canClearBlockEntityForPlacement(BlockPos position, BlockState state) {
+        return world.canClearBlockEntityForPlacement(position, state);
     }
 
     @Override

@@ -25,7 +25,8 @@ public enum PlacementResultCode {
     GRAPH_REVISION_MISMATCH(16),
     CONSTRUCTION_BUSY(17),
     TOO_SHARP_TURN(18),
-    SELF_INTERSECTION(19);
+    SELF_INTERSECTION(19),
+    CLEARANCE_CANCELLED(20);
 
     private static final Map<Integer, PlacementResultCode> BY_WIRE_ID = createLookup();
 

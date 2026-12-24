@@ -34,6 +34,7 @@ import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationPlanner;
 import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationResolver;
 import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationRepartitioner;
 import com.cookiecraftmods.roadbuilder.placement.ServerLevelPlacementBlockWorld;
+import com.cookiecraftmods.roadbuilder.placement.BlockEntityClearance;
 import com.cookiecraftmods.roadbuilder.placement.StackRemoval;
 import com.cookiecraftmods.roadbuilder.placement.StraightRoadIntersectionMaterializer;
 import com.cookiecraftmods.roadbuilder.placement.SmoothRoadTransitionMaterializer;
@@ -87,6 +88,11 @@ public final class SegmentReplacementEndpoint {
             RoadGraph graph,
             int minimumRoadTypeLength
     ) {
+        return handle(packet, player, ledger, graph, minimumRoadTypeLength, null);
+    }
+
+    PlacementResultS2CPacket handle(SegmentReplaceIntentC2SPacket packet, ServerPlayer player,
+            PlacementOwnershipLedger ledger, RoadGraph graph, int minimumRoadTypeLength, BlockEntityClearance clearance) {
         ConstructionValidationResult playerCheck = authorizer.validatePlayer(player);
         if (!playerCheck.isAllowed()) {
             return rejected(packet, PlacementResultCode.NOT_AUTHORIZED);
@@ -123,7 +129,7 @@ public final class SegmentReplacementEndpoint {
         }
 
         ServerLevelPlacementBlockWorld world =
-                new ServerLevelPlacementBlockWorld(player.serverLevel());
+                new ServerLevelPlacementBlockWorld(player.serverLevel(), clearance);
         List<PlacementOperationId> replacedIds = new ArrayList<>();
         replacedIds.add(oldSegment.id());
         for (RoadNodeId nodeId : List.of(selected.startNodeId(), selected.endNodeId())) {
@@ -242,6 +248,11 @@ public final class SegmentReplacementEndpoint {
             PlacementOwnershipLedger ledger,
             RoadGraph graph
     ) {
+        return handleDirectionInversion(packet, player, ledger, graph, null);
+    }
+
+    PlacementResultS2CPacket handleDirectionInversion(SegmentDirectionInvertIntentC2SPacket packet,
+            ServerPlayer player, PlacementOwnershipLedger ledger, RoadGraph graph, BlockEntityClearance clearance) {
         ConstructionValidationResult playerCheck =
                 authorizer.validatePlayer(player);
         if (!playerCheck.isAllowed()) {
@@ -280,7 +291,7 @@ public final class SegmentReplacementEndpoint {
         PreparedSegmentDirectionInversion inversion = graph
                 .prepareSegmentDirectionInversion(selected.id());
         ServerLevelPlacementBlockWorld world =
-                new ServerLevelPlacementBlockWorld(player.serverLevel());
+                new ServerLevelPlacementBlockWorld(player.serverLevel(), clearance);
         List<PlacementOperationId> replacedIds = new ArrayList<>();
         replacedIds.add(oldSegment.id());
         for (RoadNodeId nodeId : List.of(

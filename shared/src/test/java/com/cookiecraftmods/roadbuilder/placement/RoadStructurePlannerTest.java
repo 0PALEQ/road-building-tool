@@ -815,6 +815,32 @@ class RoadStructurePlannerTest {
     }
 
     @Test
+    void presetRailingsKeepTheirBarsAndClearTheWholeColumnThroughRock() {
+        var railing = new RoadSurfaceBand(RoadSurfaceRole.RAILING, 1, MinecraftIds.id("minecraft", "smooth_stone"));
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, MinecraftIds.id("minecraft", "gray_concrete"));
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 64, 2.5), new RoadPoint(20.5, 64, 2.5));
+        var tunnel = new RoadStructureSettings(RoadStructureSettings.Type.TUNNEL, false,
+                RoadStructureSettings.QuaySide.NONE, false);
+        for (var settings : List.of(tunnel, RoadStructureSettings.LEGACY.withStreetLamps(false))) {
+            boolean covered = settings == tunnel;
+            var plan = lampRoad(List.of(railing, pavement, railing), geometry, settings, covered ? 76 : 70);
+            for (int z : new int[]{0, 4}) {
+                var base = new BlockPos(4, 64, z);
+                assertBlock(plan, base.above(), Blocks.IRON_BARS);
+                assertBlock(plan, base.above(2), Blocks.IRON_TRAPDOOR);
+                int height = covered ? RoadTunnelPlanner.FREE_HEIGHT : 6;
+                for (int offset = 3; offset <= height; offset++) {
+                    assertState(plan, base.above(offset), Blocks.AIR.defaultBlockState());
+                }
+                if (covered) {
+                    assertBlock(plan, base.above(height + 1), Blocks.POLISHED_ANDESITE);
+                    assertFalse(plan.positions().contains(base.above(height + 2)));
+                }
+            }
+        }
+    }
+
+    @Test
     void presetRailingsWorkAtGroundLevelAndReplaceAutomaticBridgeEdges() {
         var stone = MinecraftIds.id("minecraft", "smooth_stone");
         var pavement = MinecraftIds.id("minecraft", "gray_concrete");
@@ -1933,6 +1959,38 @@ class RoadStructurePlannerTest {
         assertFalse(view.isSolidBaseFoundation(base.above()));
         assertFalse(RoadStructurePlanner.groundBelow(base.above(), view, view::isMaterializedRoadPosition,
                 new HashMap<>()).roadSurface());
+    }
+
+    @Test
+    void quayOverVoidDoesNotCreateALowerRoadAtTheOuterRailing() {
+        var world = new MapWorld(-64);
+        var limits = ConstructionLimits.defaults();
+        var quay = new RoadStructureSettings(RoadStructureSettings.Type.BASIC, false,
+                RoadStructureSettings.QuaySide.LEFT, false);
+        var host = lampSegment(List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3,
+                        MinecraftIds.id("minecraft", "gray_concrete"))),
+                new StraightGeometry(new RoadPoint(0.5, 129, 1.5), new RoadPoint(22.5, 129, 1.5)), quay);
+        var hostPlan = success(new RoadMaterializationPlanner().plan(Level.OVERWORLD, List.of(host),
+                world, position -> false, limits));
+        var cap = new BlockPos(10, 131, -1);
+        assertBlock(hostPlan, cap, Blocks.IRON_TRAPDOOR);
+        var ledger = new PlacementOwnershipLedger(Level.OVERWORLD);
+        var committer = new BlockPlanCommitter();
+        assertInstanceOf(PlacementCommitResult.Success.class, committer.commit(committer.nextOperationId(),
+                RoadMaterializationOwner.segment(host.id()), hostPlan, world, ledger));
+        var snapshot = new RoadGraphSnapshot(Level.OVERWORLD, 1, Map.of(), Map.of(),
+                Map.of(host.id(), host), Map.of(), Map.of());
+        var view = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), snapshot);
+        var floor = cap.above(3);
+        var geometry = new StraightGeometry(new RoadPoint(9.5, 134, -0.5), new RoadPoint(11.5, 134, -0.5));
+        var surface = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(floor, Blocks.GRAY_CONCRETE.defaultBlockState())));
+        var plan = success(new RoadStructurePlanner().addStructures(surface, view,
+                List.of(new RoadStructurePlanner.StructureSpan(geometry, 1, List.of(), RoadStructureSettings.BASIC, null)),
+                view::isMaterializedRoadPosition, limits.maximumAffectedBlocks()));
+        assertBlock(plan, floor, Blocks.GRAY_CONCRETE);
+        assertFalse(plan.positions().contains(cap));
+        assertFalse(plan.positions().contains(cap.below()));
     }
 
     @Test

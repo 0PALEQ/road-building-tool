@@ -5,6 +5,8 @@ final class RoadPacketTypes {
     }
 
     static void register() {
+        ClearanceDecisionC2SPacket.TYPE.registerC2S();
+        ClearancePromptS2CPacket.TYPE.registerS2C();
         ClientRoadIntentC2SPacket.TYPE.registerC2S();
         ConstructionJobCancelC2SPacket.TYPE.registerC2S();
         CrosswalkToggleIntentC2SPacket.TYPE.registerC2S();

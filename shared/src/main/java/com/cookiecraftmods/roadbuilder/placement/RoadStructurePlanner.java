@@ -1741,9 +1741,15 @@ public final class RoadStructurePlanner {
                 boolean unclassifiedFill = state.is(Blocks.DIRT)
                         && (materialized == null || !materialized.hasKnownRoadSurface(position));
                 if (ownSupport || unclassifiedFill) continue;
-                boolean roadSurface = materialized == null || (!materialized.isSolidBaseFoundation(position)
-                        && !materialized.isQuayFoundation(position, state));
-                Ground ground = new Ground(position, true, fluidEncountered, roadSurface);
+                boolean railing = state.is(Blocks.IRON_BARS) || state.is(Blocks.IRON_TRAPDOOR);
+                boolean support = state.is(Blocks.POLISHED_ANDESITE) || state.is(Blocks.SMOOTH_STONE)
+                        || state.is(Blocks.COBBLESTONE) || state.is(Blocks.GRAY_CONCRETE);
+                boolean quayStructure = materialized != null && (railing || support)
+                        && materialized.isBelowOrBesideQuay(position);
+                boolean roadSurface = !quayStructure
+                        && (materialized == null || !materialized.isSolidBaseFoundation(position));
+                boolean solid = !quayStructure || !railing;
+                Ground ground = new Ground(position, solid, fluidEncountered, roadSurface);
                 cache.put(key, ground);
                 return ground;
             }

@@ -22,12 +22,20 @@ public interface PlacementBlockWorld {
 
     boolean hasBlockEntity(BlockPos position);
 
+    default BlockEntityClearance blockEntityClearance() {
+        return null;
+    }
+
     default boolean canClearBeeNest(BlockPos position, BlockState state) {
         return false;
     }
 
+    default boolean canClearBlockEntityForPlacement(BlockPos position, BlockState state) {
+        return canClearBeeNest(position, state);
+    }
+
     default boolean hasProtectedBlockEntity(BlockPos position, BlockState state) {
-        return (state.hasBlockEntity() || hasBlockEntity(position)) && !canClearBeeNest(position, state);
+        return (state.hasBlockEntity() || hasBlockEntity(position)) && !canClearBlockEntityForPlacement(position, state);
     }
 
     boolean setBlockState(BlockPos position, BlockState state);

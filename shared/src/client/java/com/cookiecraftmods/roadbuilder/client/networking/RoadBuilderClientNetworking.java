@@ -1,6 +1,8 @@
 package com.cookiecraftmods.roadbuilder.client.networking;
 
 import com.cookiecraftmods.roadbuilder.networking.RoadPacket;
+import com.cookiecraftmods.roadbuilder.networking.ClearanceDecisionC2SPacket;
+import com.cookiecraftmods.roadbuilder.networking.ClearancePromptS2CPacket;
 
 import com.cookiecraftmods.roadbuilder.networking.PlacementResultS2CPacket;
 import com.cookiecraftmods.roadbuilder.networking.ConstructionJobCancelC2SPacket;
@@ -88,6 +90,7 @@ public final class RoadBuilderClientNetworking {
     private static String presetSelectionNotice = "";
     private static ResourceLocation requestedDimension;
     private static boolean registered;
+    private static ClearancePromptS2CPacket clearancePrompt;
 
     private RoadBuilderClientNetworking() {
     }
@@ -97,6 +100,10 @@ public final class RoadBuilderClientNetworking {
             return;
         }
 
+        if (!RoadClientTransport.registerGlobalReceiver(ClearancePromptS2CPacket.TYPE,
+                packet -> clearancePrompt = packet)) {
+            throw new IllegalStateException("clearance prompt receiver is already registered");
+        }
         boolean receiverRegistered = RoadClientTransport.registerGlobalReceiver(
                 PlacementResultS2CPacket.TYPE,
                 packet -> rememberPlacementResult(packet)
@@ -653,7 +660,20 @@ public final class RoadBuilderClientNetworking {
         SERVER_POLICY_RESULTS.clear();
     }
 
-        public static synchronized void clearConnectionState() {
+    public static ClearancePromptS2CPacket takeClearancePrompt() {
+        var prompt = clearancePrompt;
+        clearancePrompt = null;
+        return prompt;
+    }
+
+    public static void answerClearance(ClearancePromptS2CPacket prompt, boolean confirmed) {
+        if (Minecraft.getInstance().getConnection() != null && RoadClientTransport.canSend(ClearanceDecisionC2SPacket.TYPE)) {
+            RoadClientTransport.send(new ClearanceDecisionC2SPacket(prompt.requestId(), prompt.challenge(), confirmed));
+        }
+    }
+
+    public static synchronized void clearConnectionState() {
+        clearancePrompt = null;
         clearResults();
         ROAD_GRAPHS.clear();
         SNAPSHOT_CHUNKS.clear();

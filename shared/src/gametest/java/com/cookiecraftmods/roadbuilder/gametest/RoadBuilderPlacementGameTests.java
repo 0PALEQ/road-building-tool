@@ -1,6 +1,7 @@
 package com.cookiecraftmods.roadbuilder.gametest;
 
 import com.cookiecraftmods.roadbuilder.persistence.RoadSavedData;
+import com.cookiecraftmods.roadbuilder.compat.BlockEntityNbt;
 import com.cookiecraftmods.roadbuilder.compat.MinecraftBlocks;
 
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
@@ -31,6 +32,7 @@ import com.cookiecraftmods.roadbuilder.persistence.RoadBuilderPlacementSavedData
 import com.cookiecraftmods.roadbuilder.persistence.RoadBuilderConstructionJobSavedData;
 import com.cookiecraftmods.roadbuilder.persistence.RoadBuilderNetworkSavedData;
 import com.cookiecraftmods.roadbuilder.placement.BlockPlacementPlan;
+import com.cookiecraftmods.roadbuilder.placement.BlockEntityClearance;
 import com.cookiecraftmods.roadbuilder.placement.BlockPlanCommitter;
 import com.cookiecraftmods.roadbuilder.placement.BlockPlanResult;
 import com.cookiecraftmods.roadbuilder.placement.ConstructionAuthorizer;
@@ -415,6 +417,44 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void permanentClearanceRejectsChangedInventoryAndNeverRecreatesTheFurnace(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var position = helper.absolutePos(new BlockPos(0, 1, 0));
+        var player = testPlayer(level, true);
+        player.setPos(position.getX(), position.getY() + 1, position.getZ());
+        level.setBlock(position, Blocks.FURNACE.defaultBlockState(), UPDATE_FLAGS);
+        var furnace = (FurnaceBlockEntity) level.getBlockEntity(position);
+        furnace.setItem(0, new ItemStack(Items.IRON_ORE, 3));
+        var ledger = new PlacementOwnershipLedger(level.dimension());
+        var plan = BlockPlacementPlan.create(level.dimension(),
+                List.of(new PlannedBlock(position, Blocks.AIR.defaultBlockState())));
+        var committer = new BlockPlanCommitter();
+        var initial = BlockEntityClearance.forPlayer(player, java.util.Map.of());
+        var first = committer.commit(plan, new ServerLevelPlacementBlockWorld(level, initial), ledger);
+        var approval = initial.pending();
+        helper.assertTrue(first instanceof PlacementCommitResult.Failure && approval.size() == 1
+                && ledger.operations().isEmpty() && level.getBlockEntity(position) == furnace,
+                "waiting for a decision must preserve the furnace and its inventory");
+        furnace.setItem(0, new ItemStack(Items.IRON_ORE, 4));
+        var stale = committer.commit(plan, new ServerLevelPlacementBlockWorld(level,
+                BlockEntityClearance.forPlayer(player, approval)), ledger);
+        helper.assertTrue(stale instanceof PlacementCommitResult.Failure && ledger.operations().isEmpty()
+                && level.getBlockEntity(position) == furnace && furnace.getItem(0).getCount() == 4,
+                "changed contents must invalidate consent");
+        var next = BlockEntityClearance.forPlayer(player, java.util.Map.of());
+        committer.commit(plan, new ServerLevelPlacementBlockWorld(level, next), ledger);
+        var world = new ServerLevelPlacementBlockWorld(level, BlockEntityClearance.forPlayer(player, next.pending()));
+        var confirmed = committer.commit(plan, world, ledger);
+        helper.assertTrue(confirmed instanceof PlacementCommitResult.Success && level.getBlockState(position).isAir()
+                && level.getBlockEntity(position) == null, "confirmed removal must clear the block entity");
+        var id = ((PlacementCommitResult.Success) confirmed).operation().id();
+        var removal = new PlacementRemovalService().remove(id, RemovalMode.SAFE, world, ledger);
+        helper.assertTrue(removal instanceof PlacementRemovalResult.Success && level.getBlockState(position).isAir(),
+                "demolition must not recreate a confirmed deletion");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, timeoutTicks = 400)
     public void roadPathPreservesBlockEntitiesAndClearsAnOccupiedBeeNest(GameTestHelper helper) {
         var level = helper.getLevel();
         var floor = helper.absolutePos(new BlockPos(16000, 0, 16000)).atY(84);
@@ -448,7 +488,14 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
         BlockPos bannerPosition = floor.offset(-4, 1, 0);
         level.setBlock(furnacePosition, Blocks.FURNACE.defaultBlockState(), UPDATE_FLAGS);
         var furnace = (FurnaceBlockEntity) level.getBlockEntity(furnacePosition);
+        var emptyFurnaceData = BlockEntityNbt.saveData(furnace, level);
+        var freshFurnace = new FurnaceBlockEntity(furnacePosition, furnace.getBlockState());
+        freshFurnace.setLevel(level);
+        helper.assertTrue(emptyFurnaceData.equals(BlockEntityNbt.saveData(freshFurnace, level)),
+                "default block entity data must match a freshly constructed entity");
         furnace.setItem(0, new ItemStack(Items.IRON_ORE, 3));
+        helper.assertTrue(!emptyFurnaceData.equals(BlockEntityNbt.saveData(furnace, level)),
+                "a populated block entity must differ from its default data");
         level.setBlock(bannerPosition.below(), Blocks.STONE.defaultBlockState(), UPDATE_FLAGS);
         level.setBlock(bannerPosition, Blocks.RED_BANNER.defaultBlockState(), UPDATE_FLAGS);
         var banner = level.getBlockEntity(bannerPosition);

@@ -129,7 +129,9 @@ public final class SunkenRoadPlanner {
                     // A reserved approach can still be occupied by vegetation or by terrain that replaced an old road.
                     protectedRoad = false;
                 }
+                // Only the final, authorized plan can request removal. Never widen a side slope for it.
                 boolean blockEntity = roadColumn ? world.hasProtectedBlockEntity(position, state)
+                        && world.blockEntityClearance() == null
                         : state.hasBlockEntity() || world.hasBlockEntity(position);
                 boolean fluid = !state.getFluidState().isEmpty();
                 if (protectedRoad && roadColumn && !blockEntity && !fluid

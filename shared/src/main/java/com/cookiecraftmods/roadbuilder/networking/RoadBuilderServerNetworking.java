@@ -9,6 +9,8 @@ import com.cookiecraftmods.roadbuilder.persistence.RoadBuilderNetworkSavedData;
 import com.cookiecraftmods.roadbuilder.persistence.RoadBuilderConstructionJobSavedData;
 import com.cookiecraftmods.roadbuilder.persistence.DurableMutationJournal;
 import com.cookiecraftmods.roadbuilder.placement.BlockPlanCommitter;
+import com.cookiecraftmods.roadbuilder.placement.BlockEntityClearance;
+import net.minecraft.core.BlockPos;
 import com.cookiecraftmods.roadbuilder.placement.ConstructionJob;
 import com.cookiecraftmods.roadbuilder.placement.ConstructionAuthorizer;
 import com.cookiecraftmods.roadbuilder.placement.ConstructionLimits;
@@ -30,6 +32,9 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.MinecraftServer;
 
 import java.util.Optional;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -43,6 +48,8 @@ public final class RoadBuilderServerNetworking {
     private static final ConstructionAuthorizer CONSTRUCTION_AUTHORIZER =
             ConstructionAuthorizer.creativeOnly();
     private static final AtomicBoolean REGISTERED = new AtomicBoolean();
+    private static final int CLEARANCE_TIMEOUT = 20 * 120;
+    private static final Map<UUID, PendingClearance> PENDING_CLEARANCE = new HashMap<>();
     private static final StraightRoadPlacementEndpoint STRAIGHT_ROAD_ENDPOINT =
             new StraightRoadPlacementEndpoint(
                     new StraightRoadPlanningService(
@@ -109,6 +116,10 @@ public final class RoadBuilderServerNetworking {
         }
 
         RoadPacketTypes.register();
+        if (!RoadServerTransport.registerGlobalReceiver(ClearanceDecisionC2SPacket.TYPE,
+                RoadBuilderServerNetworking::receiveClearanceDecision)) {
+            throw new IllegalStateException("clearance decision receiver is already registered");
+        }
         if (!RoadServerTransport.registerGlobalReceiver(
                 RoadPackImportC2SPacket.TYPE, RoadPresetNetworking::receiveRoadPackImport)) {
             throw new IllegalStateException("road pack import receiver is already registered");
@@ -266,7 +277,19 @@ public final class RoadBuilderServerNetworking {
             RoadPresetNetworking.sendCatalog(handler.player);
         });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            PENDING_CLEARANCE.remove(handler.player.getUUID());
             REQUEST_SESSIONS.disconnect(handler.player.getUUID());
+        });
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            int now = server.getTickCount();
+            if (now % 20 != 0) return;
+            PENDING_CLEARANCE.entrySet().removeIf(entry -> {
+                var pending = entry.getValue();
+                if (now - pending.created() < CLEARANCE_TIMEOUT) return false;
+                var player = server.getPlayerList().getPlayer(entry.getKey());
+                if (player != null) cancelClearance(player, pending.prompt().requestId());
+                return true;
+            });
         });
         ServerTickEvents.END_WORLD_TICK.register(
                 RoadBuilderServerNetworking::tickConstructionJobs
@@ -305,47 +328,82 @@ public final class RoadBuilderServerNetworking {
         receiveStraightRoadIntent(packet, player, STRAIGHT_ROAD_ENDPOINT);
     }
 
+    private record PendingClearance(ClearancePromptS2CPacket prompt, int created, long revision,
+            Map<BlockPos, BlockEntityClearance.Obstacle> obstacles,
+            BiFunction<ServerPlayer, BlockEntityClearance, PlacementResultS2CPacket> request) {}
+
+    private static void receiveClearanceDecision(ClearanceDecisionC2SPacket decision, ServerPlayer player) {
+        UUID playerId = player.getUUID();
+        var pending = PENDING_CLEARANCE.get(playerId);
+        if (pending == null || !pending.prompt().requestId().equals(decision.requestId())
+                || !pending.prompt().challenge().equals(decision.challenge())) return;
+        PENDING_CLEARANCE.remove(playerId);
+        if (!decision.confirmed() || player.serverLevel().getServer().getTickCount() - pending.created() >= CLEARANCE_TIMEOUT) {
+            cancelClearance(player, decision.requestId());
+            return;
+        }
+        runPlacement(player, decision.requestId(), pending.request(), pending);
+    }
+
+    private static void cancelClearance(ServerPlayer player, UUID requestId) {
+        var result = PlacementResultS2CPacket.rejected(requestId, PlacementResultCode.CLEARANCE_CANCELLED);
+        REQUEST_SESSIONS.rememberPlacement(player.getUUID(), result);
+        RoadServerTransport.send(player, result);
+    }
+
+    private static void runPlacement(ServerPlayer player, UUID requestId,
+            BiFunction<ServerPlayer, BlockEntityClearance, PlacementResultS2CPacket> request,
+            PendingClearance approval) {
+        if (!RoadServerTransport.canSend(player, PlacementResultS2CPacket.TYPE)) return;
+        UUID playerId = player.getUUID();
+        var cached = REQUEST_SESSIONS.placementResult(playerId, requestId);
+        if (cached.isPresent()) {
+            RoadServerTransport.send(player, cached.get());
+            return;
+        }
+        var pending = PENDING_CLEARANCE.get(playerId);
+        if (pending != null && pending.prompt().requestId().equals(requestId)) return;
+        int now = player.serverLevel().getServer().getTickCount();
+        RoadGraphSnapshot before = RoadGraphSynchronizer.currentSnapshot(player.serverLevel());
+        PlacementResultS2CPacket result;
+        if (pending != null) {
+            result = PlacementResultS2CPacket.rejected(requestId, PlacementResultCode.CONSTRUCTION_BUSY);
+        } else if (approval != null && (before == null || before.revision() != approval.revision())) {
+            result = PlacementResultS2CPacket.rejected(requestId, PlacementResultCode.GRAPH_REVISION_MISMATCH);
+        } else if (approval == null && !REQUEST_SESSIONS.tryAcquire(playerId, now)) {
+            result = PlacementResultS2CPacket.rejected(requestId, PlacementResultCode.RATE_LIMITED);
+        } else {
+            var clearance = RoadServerTransport.canSend(player, ClearancePromptS2CPacket.TYPE)
+                    ? BlockEntityClearance.forPlayer(player, approval == null ? Map.of() : approval.obstacles()) : null;
+            result = request.apply(player, clearance);
+            if (clearance != null && before != null && approval == null) {
+                var obstacles = clearance.pending();
+                if (!obstacles.isEmpty()) {
+                    var prompt = new ClearancePromptS2CPacket(requestId, UUID.randomUUID(), obstacles.size());
+                    PENDING_CLEARANCE.put(playerId, new PendingClearance(prompt, now, before.revision(), obstacles, request));
+                    RoadServerTransport.send(player, prompt);
+                    return;
+                }
+            }
+        }
+        REQUEST_SESSIONS.rememberPlacement(playerId, result);
+        if (result.resultCode() == PlacementResultCode.ACCEPTED) {
+            RoadGraphSynchronizer.broadcastMutation(player.serverLevel(), before);
+            result.acceptedPlacement().filter(AcceptedPlacement::queued).ifPresent(accepted ->
+                    sendJobProgress(player.serverLevel(), accepted.operationId()));
+        } else if (result.resultCode() == PlacementResultCode.GRAPH_REVISION_MISMATCH) {
+            RoadGraphSynchronizer.sendCurrentSnapshot(player);
+        }
+        RoadServerTransport.send(player, result);
+    }
+
     private static void receiveStraightRoadIntent(
             StraightRoadIntentC2SPacket packet,
             ServerPlayer player,
             StraightRoadPlacementEndpoint endpoint
     ) {
-        // Never mutate if this connection cannot receive the operation ID.
-        if (!RoadServerTransport.canSend(player, PlacementResultS2CPacket.TYPE)) {
-            return;
-        }
-
-        UUID playerId = player.getUUID();
-        PlacementResultS2CPacket cached = REQUEST_SESSIONS
-                .placementResult(playerId, packet.requestId())
-                .orElse(null);
-        if (cached != null) {
-            RoadServerTransport.send(player, cached);
-            return;
-        }
-
-        RoadGraphSnapshot graphBefore = RoadGraphSynchronizer.currentSnapshot(player.serverLevel());
-        PlacementResultS2CPacket result;
-        if (!REQUEST_SESSIONS.tryAcquire(
-                playerId,
-                player.serverLevel().getServer().getTickCount()
-        )) {
-            result = PlacementResultS2CPacket.rejected(packet.requestId(), PlacementResultCode.RATE_LIMITED);
-        } else {
-            result = process(packet, player, endpoint);
-        }
-        REQUEST_SESSIONS.rememberPlacement(playerId, result);
-        if (result.resultCode() == PlacementResultCode.ACCEPTED) {
-            RoadGraphSynchronizer.broadcastMutation(player.serverLevel(), graphBefore);
-        }
-        if (result.resultCode() == PlacementResultCode.ACCEPTED) {
-            result.acceptedPlacement().ifPresent(accepted ->
-                    sendJobProgress(
-                            player.serverLevel(),
-                            accepted.operationId()
-                    ));
-        }
-        RoadServerTransport.send(player, result);
+        runPlacement(player, packet.requestId(),
+                (sender, clearance) -> process(packet, sender, endpoint, clearance), null);
     }
 
     private static void receiveRoadPathIntent(
@@ -360,47 +418,8 @@ public final class RoadBuilderServerNetworking {
             ServerPlayer player,
             RoadPathPlacementEndpoint endpoint
     ) {
-        if (!RoadServerTransport.canSend(
-                player,
-                PlacementResultS2CPacket.TYPE
-        )) {
-            return;
-        }
-        UUID playerId = player.getUUID();
-        PlacementResultS2CPacket cached = REQUEST_SESSIONS
-                .placementResult(playerId, packet.requestId())
-                .orElse(null);
-        if (cached != null) {
-            RoadServerTransport.send(player, cached);
-            return;
-        }
-
-        RoadGraphSnapshot graphBefore =
-                RoadGraphSynchronizer.currentSnapshot(player.serverLevel());
-        PlacementResultS2CPacket result;
-        if (!REQUEST_SESSIONS.tryAcquire(
-                playerId,
-                player.serverLevel().getServer().getTickCount()
-        )) {
-            result = PlacementResultS2CPacket.rejected(
-                    packet.requestId(),
-                    PlacementResultCode.RATE_LIMITED
-            );
-        } else {
-            result = process(packet, player, endpoint);
-        }
-        REQUEST_SESSIONS.rememberPlacement(playerId, result);
-        if (result.resultCode() == PlacementResultCode.ACCEPTED) {
-            RoadGraphSynchronizer.broadcastMutation(player.serverLevel(), graphBefore);
-        }
-        if (result.resultCode() == PlacementResultCode.ACCEPTED) {
-            result.acceptedPlacement().ifPresent(accepted ->
-                    sendJobProgress(
-                            player.serverLevel(),
-                            accepted.operationId()
-                    ));
-        }
-        RoadServerTransport.send(player, result);
+        runPlacement(player, packet.requestId(),
+                (sender, clearance) -> process(packet, sender, endpoint, clearance), null);
     }
 
     private static void receiveRemovalIntent(
@@ -504,70 +523,16 @@ public final class RoadBuilderServerNetworking {
             ServerPlayer player,
             SegmentReplacementEndpoint endpoint
     ) {
-        if (!RoadServerTransport.canSend(player, PlacementResultS2CPacket.TYPE)) {
-            return;
-        }
-        UUID playerId = player.getUUID();
-        PlacementResultS2CPacket cached = REQUEST_SESSIONS
-                .placementResult(playerId, packet.requestId())
-                .orElse(null);
-        if (cached != null) {
-            RoadServerTransport.send(player, cached);
-            return;
-        }
-        RoadGraphSnapshot graphBefore = RoadGraphSynchronizer.currentSnapshot(player.serverLevel());
-        PlacementResultS2CPacket result;
-        if (!REQUEST_SESSIONS.tryAcquire(
-                playerId,
-                player.serverLevel().getServer().getTickCount())) {
-            result = PlacementResultS2CPacket.rejected(
-                    packet.requestId(), PlacementResultCode.RATE_LIMITED
-            );
-        } else {
-            result = process(packet, player, endpoint);
-        }
-        REQUEST_SESSIONS.rememberPlacement(playerId, result);
-        if (result.resultCode() == PlacementResultCode.ACCEPTED) {
-            RoadGraphSynchronizer.broadcastMutation(player.serverLevel(), graphBefore);
-        } else if (result.resultCode() == PlacementResultCode.GRAPH_REVISION_MISMATCH) {
-            RoadGraphSynchronizer.sendCurrentSnapshot(player);
-        }
-        RoadServerTransport.send(player, result);
+        runPlacement(player, packet.requestId(),
+                (sender, clearance) -> process(packet, sender, endpoint, clearance), null);
     }
 
     private static void receiveSegmentDirectionInvertIntent(
             SegmentDirectionInvertIntentC2SPacket packet,
             ServerPlayer player
     ) {
-        if (!RoadServerTransport.canSend(player, PlacementResultS2CPacket.TYPE)) {
-            return;
-        }
-        UUID playerId = player.getUUID();
-        PlacementResultS2CPacket cached = REQUEST_SESSIONS
-                .placementResult(playerId, packet.requestId())
-                .orElse(null);
-        if (cached != null) {
-            RoadServerTransport.send(player, cached);
-            return;
-        }
-        RoadGraphSnapshot graphBefore = RoadGraphSynchronizer.currentSnapshot(player.serverLevel());
-        PlacementResultS2CPacket result;
-        if (!REQUEST_SESSIONS.tryAcquire(
-                playerId,
-                player.serverLevel().getServer().getTickCount())) {
-            result = PlacementResultS2CPacket.rejected(
-                    packet.requestId(), PlacementResultCode.RATE_LIMITED
-            );
-        } else {
-            result = process(packet, player);
-        }
-        REQUEST_SESSIONS.rememberPlacement(playerId, result);
-        if (result.resultCode() == PlacementResultCode.ACCEPTED) {
-            RoadGraphSynchronizer.broadcastMutation(player.serverLevel(), graphBefore);
-        } else if (result.resultCode() == PlacementResultCode.GRAPH_REVISION_MISMATCH) {
-            RoadGraphSynchronizer.sendCurrentSnapshot(player);
-        }
-        RoadServerTransport.send(player, result);
+        runPlacement(player, packet.requestId(),
+                (sender, clearance) -> process(packet, sender, clearance), null);
     }
 
     private static void receiveCrosswalkToggleIntent(
@@ -818,6 +783,7 @@ public final class RoadBuilderServerNetworking {
         }
         RoadBuilderPlacementSavedData placements =
                 RoadBuilderPlacementSavedData.get(level);
+        placements.prepareAutosave();
         RoadBuilderNetworkSavedData network = RoadBuilderNetworkSavedData.get(level);
         if (!placements.isCompatible() || !network.isCompatible()) {
             return;
@@ -934,7 +900,8 @@ public final class RoadBuilderServerNetworking {
     private static PlacementResultS2CPacket process(
             StraightRoadIntentC2SPacket packet,
             ServerPlayer player,
-            StraightRoadPlacementEndpoint endpoint
+            StraightRoadPlacementEndpoint endpoint,
+            BlockEntityClearance clearance
     ) {
         try {
             RoadBuilderPlacementSavedData savedData = RoadBuilderPlacementSavedData.get(player.serverLevel());
@@ -986,7 +953,8 @@ public final class RoadBuilderServerNetworking {
                     player,
                     savedData.ledger(),
                     networkData.graph(),
-                    jobData
+                    jobData,
+                    clearance
             );
         } catch (RuntimeException exception) {
             RoadBuilder.LOGGER.error(
@@ -1005,7 +973,8 @@ public final class RoadBuilderServerNetworking {
     private static PlacementResultS2CPacket process(
             RoadPathIntentC2SPacket packet,
             ServerPlayer player,
-            RoadPathPlacementEndpoint endpoint
+            RoadPathPlacementEndpoint endpoint,
+            BlockEntityClearance clearance
     ) {
         try {
             RoadBuilderPlacementSavedData savedData =
@@ -1044,7 +1013,8 @@ public final class RoadBuilderServerNetworking {
                     savedData.ledger(),
                     networkData.graph(),
                     jobData,
-                    minimumRoadTypeLength
+                    minimumRoadTypeLength,
+                    clearance
             );
         } catch (RuntimeException exception) {
             RoadBuilder.LOGGER.error(
@@ -1063,7 +1033,8 @@ public final class RoadBuilderServerNetworking {
     private static PlacementResultS2CPacket process(
             SegmentReplaceIntentC2SPacket packet,
             ServerPlayer player,
-            SegmentReplacementEndpoint endpoint
+            SegmentReplacementEndpoint endpoint,
+            BlockEntityClearance clearance
     ) {
         try {
             RoadBuilderPlacementSavedData savedData =
@@ -1090,7 +1061,8 @@ public final class RoadBuilderServerNetworking {
                     player,
                     savedData.ledger(),
                     networkData.graph(),
-                    minimumRoadTypeLength
+                    minimumRoadTypeLength,
+                    clearance
             );
         } catch (RuntimeException exception) {
             RoadBuilder.LOGGER.error(
@@ -1105,7 +1077,8 @@ public final class RoadBuilderServerNetworking {
 
     private static PlacementResultS2CPacket process(
             SegmentDirectionInvertIntentC2SPacket packet,
-            ServerPlayer player
+            ServerPlayer player,
+            BlockEntityClearance clearance
     ) {
         try {
             RoadBuilderPlacementSavedData savedData =
@@ -1131,7 +1104,8 @@ public final class RoadBuilderServerNetworking {
                     packet,
                     player,
                     savedData.ledger(),
-                    networkData.graph()
+                    networkData.graph(),
+                    clearance
             );
         } catch (RuntimeException exception) {
             RoadBuilder.LOGGER.error(

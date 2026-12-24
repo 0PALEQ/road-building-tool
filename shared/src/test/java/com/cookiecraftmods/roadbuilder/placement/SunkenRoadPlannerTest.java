@@ -68,6 +68,62 @@ class SunkenRoadPlannerTest {
                 planner.excavate(surface, Set.of(position), water, p -> false, 20000));
     }
 
+    @Test void plansAnObstructingBlockEntityForConfirmationWithoutCuttingIntoItsNeighbors() {
+        var floor = new BlockPos(0, 64, 0);
+        var obstacle = floor.above();
+        var surface = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(floor, Blocks.GRAY_CONCRETE.defaultBlockState())));
+        var clearance = new BlockEntityClearance(Map.of(), (pos, state) -> new CompoundTag(), pos -> fail());
+        var terrain = new Terrain(65) {
+            @Override public BlockEntityClearance blockEntityClearance() { return clearance; }
+            @Override public BlockState blockState(BlockPos pos) {
+                return obstacle.equals(pos) || obstacle.east().equals(pos)
+                        ? Blocks.CHEST.defaultBlockState() : super.blockState(pos);
+            }
+        };
+        var view = MaterializationRebuildWorld.forRoadConstruction(terrain,
+                new PlacementOwnershipLedger(Level.OVERWORLD), List.of());
+        var plan = assertInstanceOf(BlockPlanResult.Success.class,
+                new SunkenRoadPlanner().excavate(surface, Set.of(floor), view, pos -> false, 2000)).plan();
+        assertTrue(plan.blocks().contains(new PlannedBlock(obstacle, Blocks.AIR.defaultBlockState())));
+        assertFalse(plan.positions().contains(obstacle.east()));
+        assertTrue(clearance.pending().isEmpty());
+    }
+
+    @Test void excavationOnlyClearsApprovedTrafficCraftBarriersWithDefaultData() {
+        var floor = new BlockPos(-36799, 148, 7160);
+        var barrier = floor.above();
+        var surface = BlockPlacementPlan.create(Level.OVERWORLD,
+                List.of(new PlannedBlock(floor, Blocks.GRAY_CONCRETE.defaultBlockState())));
+        for (var id : List.of(MinecraftIds.id("trafficcraft", "guardrail"),
+                MinecraftIds.id("trafficcraft", "concrete_barrier"),
+                MinecraftIds.id("trafficcraft", "road_barrier_fence"),
+                MinecraftIds.id("trafficcraft", "street_sign"),
+                MinecraftIds.id("other", "concrete_barrier"))) {
+            for (boolean customData : List.of(false, true)) {
+                var world = new Terrain(floor.getY()) {
+                    @Override public BlockState blockState(BlockPos pos) {
+                        return barrier.equals(pos) ? Blocks.IRON_BARS.defaultBlockState() : super.blockState(pos);
+                    }
+                    @Override public boolean hasBlockEntity(BlockPos pos) { return barrier.equals(pos); }
+                    @Override public boolean canClearBlockEntityForPlacement(BlockPos pos, BlockState state) {
+                        return barrier.equals(pos) && TerrainRestorationPolicy.isTrafficCraftBarrier(id) && !customData;
+                    }
+                };
+                var view = MaterializationRebuildWorld.forRoadConstruction(world,
+                        new PlacementOwnershipLedger(Level.OVERWORLD), List.of());
+                var result = new SunkenRoadPlanner().excavate(surface, Set.of(floor), view,
+                        view::isMaterializedRoadPosition, 1000);
+                if (customData || !id.getNamespace().equals("trafficcraft") || id.getPath().equals("street_sign")) {
+                    assertEquals(new BlockPlanResult.Failure(BlockPlanFailureCode.EXCAVATION_OBSTRUCTED), result);
+                } else {
+                    var plan = assertInstanceOf(BlockPlanResult.Success.class, result).plan();
+                    assertTrue(plan.blocks().contains(new PlannedBlock(barrier, Blocks.AIR.defaultBlockState())));
+                }
+            }
+        }
+    }
+
     @Test void proposedApproachDoesNotProtectTerrainThatReplacedAnOldRoad() {
         var floor = new BlockPos(-80, 69, 1145);
         var obstacle = floor.above();

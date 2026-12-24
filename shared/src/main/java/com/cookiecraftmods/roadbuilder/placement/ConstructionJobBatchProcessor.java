@@ -2,7 +2,6 @@ package com.cookiecraftmods.roadbuilder.placement;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.Objects;
@@ -224,9 +223,9 @@ public final class ConstructionJobBatchProcessor {
     ) {
         BlockPos position = transition.position();
         BlockState original = transition.beforeState();
-        // An interrupted construction can put back the empty nest after the occupants were released.
+        // these placement sources can be recreated from their recorded block state during rollback
         if (world.hasBlockEntity(position) || current.hasBlockEntity()
-                || original.hasBlockEntity() && !(placement && original.is(Blocks.BEE_NEST))) {
+                || original.hasBlockEntity() && !(placement && TerrainRestorationPolicy.restoresBlockEntityOnRollback(original))) {
             return TransitionResult.failed("block entity transition is unsupported");
         }
         return writeRestoration(position, original, world);

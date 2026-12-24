@@ -32,6 +32,7 @@ import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationOwner;
 import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationPlanner;
 import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationRepartitioner;
 import com.cookiecraftmods.roadbuilder.placement.ServerLevelPlacementBlockWorld;
+import com.cookiecraftmods.roadbuilder.placement.BlockEntityClearance;
 import com.cookiecraftmods.roadbuilder.placement.StraightRoadIntent;
 import com.cookiecraftmods.roadbuilder.placement.StraightRoadIntersectionMaterializer;
 import com.cookiecraftmods.roadbuilder.placement.SmoothRoadTransitionMaterializer;
@@ -102,6 +103,12 @@ public final class StraightRoadPlacementEndpoint {
             RoadGraph graph,
             RoadBuilderConstructionJobSavedData jobs
     ) {
+        return handle(packet, player, ledger, graph, jobs, null);
+    }
+
+    PlacementResultS2CPacket handle(StraightRoadIntentC2SPacket packet, ServerPlayer player,
+            PlacementOwnershipLedger ledger, RoadGraph graph, RoadBuilderConstructionJobSavedData jobs,
+            BlockEntityClearance clearance) {
         Objects.requireNonNull(packet, "packet");
         Objects.requireNonNull(player, "player");
         Objects.requireNonNull(ledger, "ledger");
@@ -149,7 +156,7 @@ public final class StraightRoadPlacementEndpoint {
             return rejected(packet, PlacementResultCode.INVALID_GEOMETRY);
         }
         ServerLevelPlacementBlockWorld world = new ServerLevelPlacementBlockWorld(
-                player.serverLevel()
+                player.serverLevel(), clearance
         );
         var classificationWorld = MaterializationRebuildWorld.forRoadConstruction(world, ledger, List.of(), existingNetwork).withPierRelocation();
         graphMutation = graph.withTunnelPortals(graphMutation, classificationWorld,
@@ -554,14 +561,16 @@ public final class StraightRoadPlacementEndpoint {
     }
 
     private static PlacementResultCode mapCommitFailure(PlacementCommitFailureCode code) {
-        RoadBuilder.LOGGER.warn("Rejected straight-road commit: {}", code);
+        if (code != PlacementCommitFailureCode.CLEARANCE_REQUIRED) {
+            RoadBuilder.LOGGER.warn("Rejected straight-road commit: {}", code);
+        }
         return switch (code) {
             case DIMENSION_MISMATCH -> PlacementResultCode.DIMENSION_MISMATCH;
             case OWNERSHIP_LIMIT_EXCEEDED -> PlacementResultCode.CONSTRUCTION_LIMIT_EXCEEDED;
             case CURRENT_BLOCK_ENTITY_UNSUPPORTED, TARGET_BLOCK_ENTITY_UNSUPPORTED,
                     CURRENT_FLUID_UNSUPPORTED, TARGET_FLUID_UNSUPPORTED ->
                     PlacementResultCode.UNSUPPORTED_WORLD_STATE;
-            case WORLD_CHANGED_DURING_COMMIT -> PlacementResultCode.WORLD_CONFLICT;
+            case CLEARANCE_REQUIRED, WORLD_CHANGED_DURING_COMMIT -> PlacementResultCode.WORLD_CONFLICT;
             case WORLD_WRITE_REJECTED, WORLD_WRITE_DID_NOT_STICK, ROLLBACK_INCOMPLETE,
                     LEDGER_REJECTED -> PlacementResultCode.MUTATION_FAILED;
             case DUPLICATE_OPERATION_ID -> PlacementResultCode.INTERNAL_ERROR;

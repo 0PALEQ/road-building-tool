@@ -70,7 +70,7 @@ public final class RoadTransitionPlanPreparer {
         var tunnel = incident.stream().anyMatch(segment ->
                 segment.presetSnapshot().structure().type() == RoadStructureSettings.Type.TUNNEL)
                 ? new RoadTunnelPlanner().addTunnels(surfacePlan, incident, world, protectedPosition,
-                        limits.maximumAffectedBlocks(), false) : null;
+                        limits.maximumAffectedBlocks(), false, Set.of()) : null;
         if (tunnel != null && tunnel.plan().isEmpty()) {
             return new BlockPlanResult.Failure(BlockPlanFailureCode.BLOCK_LIMIT_EXCEEDED);
         }

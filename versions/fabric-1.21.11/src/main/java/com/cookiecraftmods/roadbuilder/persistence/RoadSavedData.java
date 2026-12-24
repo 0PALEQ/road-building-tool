@@ -13,6 +13,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 public abstract class RoadSavedData extends SavedData {
+    protected static final boolean SYNCHRONOUS_FILE_SAVE = false;
     private static final Map<DimensionDataStorage, Map<String, SavedDataType<?>>> TYPES =
             new WeakHashMap<>();
 

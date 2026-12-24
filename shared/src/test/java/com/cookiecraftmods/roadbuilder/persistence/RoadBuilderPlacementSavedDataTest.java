@@ -12,6 +12,7 @@ import com.cookiecraftmods.roadbuilder.test.MinecraftBootstrap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.LongArrayTag;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
@@ -19,7 +20,10 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,7 +48,7 @@ class RoadBuilderPlacementSavedDataTest {
     }
 
     @Test
-    void roundTripsSortedStacksAndRebuildsOperationIndex() {
+    void roundTripsStacksInAnyPositionOrderAndRebuildsOperationIndex() {
         CompoundTag raw = root(
                 position(EAST, layer(
                         OPERATION_A,
@@ -73,8 +77,8 @@ class RoadBuilderPlacementSavedDataTest {
 
         CompoundTag saved = data.save(new CompoundTag());
         ListTag savedOwnership = saved.getList("ownership", 10);
-        assertEquals(WEST, BlockPos.of(savedOwnership.getCompound(0).getLong("position")));
-        assertEquals(EAST, BlockPos.of(savedOwnership.getCompound(1).getLong("position")));
+        assertEquals(2, savedOwnership.size());
+        assertEquals(3, saved.getInt("schema_version"));
 
         RoadBuilderPlacementSavedData reloaded = RoadBuilderPlacementSavedData.load(
                 Level.OVERWORLD,
@@ -89,7 +93,8 @@ class RoadBuilderPlacementSavedDataTest {
                 data.ledger().stack(EAST).orElseThrow().layers(),
                 reloaded.ledger().stack(EAST).orElseThrow().layers()
         );
-        assertEquals(saved, reloaded.save(new CompoundTag()));
+        assertEquals(List.of(WEST, EAST), reloaded.ledger().operation(OPERATION_A).orElseThrow().positions());
+        assertEquals(List.of(EAST), reloaded.ledger().operation(OPERATION_B).orElseThrow().positions());
     }
 
     @Test
@@ -106,7 +111,94 @@ class RoadBuilderPlacementSavedDataTest {
             assertEquals(256*256,data.ledger().operation(OPERATION_A).orElseThrow().positions().size());
             assertEquals(Blocks.STONE.defaultBlockState(),
                     data.ledger().stack(new BlockPos(255,64,255)).orElseThrow().top().afterState());
+            CompoundTag saved = data.save(new CompoundTag());
+            ListTag groups = saved.getList("ownership", 10);
+            assertEquals(1, groups.size());
+            assertEquals(256 * 256, assertInstanceOf(LongArrayTag.class,
+                    groups.getCompound(0).get("position_deltas")).size());
+            var reloaded = RoadBuilderPlacementSavedData.load(Level.OVERWORLD, saved);
+            assertEquals(data.ledger().operation(OPERATION_A).orElseThrow().positions(),
+                    reloaded.ledger().operation(OPERATION_A).orElseThrow().positions());
         });
+    }
+
+    @Test
+    void groupedHistoriesPreserveStackOrderAndPackedPositionsAcrossZero() {
+        BlockPos low = BlockPos.of(Long.MIN_VALUE);
+        BlockPos high = BlockPos.of(Long.MAX_VALUE);
+        CompoundTag upper = layer(OPERATION_B, Blocks.STONE.defaultBlockState(),
+                Blocks.COBBLESTONE.defaultBlockState());
+        var data = RoadBuilderPlacementSavedData.load(Level.OVERWORLD, root(
+                position(high, layerA(), upper), position(low, layerA(), upper.copy()),
+                position(WEST, layerA())));
+        CompoundTag saved = data.save(new CompoundTag());
+        assertEquals(2, saved.getList("ownership", 10).size());
+        var restored = RoadBuilderPlacementSavedData.load(Level.OVERWORLD, saved);
+        for (BlockPos pos : List.of(low, high, WEST)) {
+            assertEquals(data.ledger().stack(pos).orElseThrow().layers(),
+                    restored.ledger().stack(pos).orElseThrow().layers());
+        }
+        assertEquals(5, restored.ledger().totalLayerCount());
+        assertIncompatible(saved, new RoadBuilderPlacementSavedData.ReadLimits(2, 10, 10),
+                "position count exceeds");
+        assertIncompatible(saved, new RoadBuilderPlacementSavedData.ReadLimits(10, 4, 10),
+                "total layer count exceeds");
+    }
+
+    @Test
+    void invalidPositionGroupsArePreservedReadOnly() {
+        CompoundTag saved = RoadBuilderPlacementSavedData.load(Level.OVERWORLD,
+                root(position(WEST, layerA()), position(EAST, layerA()))).save(new CompoundTag());
+        ListTag groups = saved.getList("ownership", 10);
+        CompoundTag group = groups.getCompound(0);
+        groups.add(group.copy());
+        assertIncompatible(saved, "duplicate ownership position");
+        groups.remove(1);
+        group.putLongArray("position_deltas", new long[]{WEST.asLong(), 0});
+        assertIncompatible(saved, "strictly increasing");
+        group.putLongArray("position_deltas", new long[0]);
+        assertIncompatible(saved, "non-empty long array");
+        group.putInt("position_deltas", 1);
+        assertIncompatible(saved, "non-empty long array");
+    }
+
+    @Test
+    void preparedSaveCommitsOnlyTheCurrentRevision(@TempDir Path directory) throws IOException {
+        if (!RoadSavedData.SYNCHRONOUS_FILE_SAVE) {
+            return;
+        }
+        var data = RoadBuilderPlacementSavedData.load(Level.OVERWORLD,
+                root(position(WEST, layerA()), position(EAST, layerA())));
+        Path target = directory.resolve("ownership.dat");
+        data.setDirty();
+        data.prepareAutosave();
+        RoadMaterializationOwner owner = RoadMaterializationOwner.segment(new RoadSegmentId(new UUID(0, 91)));
+        data.ledger().assignMaterializationOwner(OPERATION_A, owner);
+        data.savePlacementFile(target);
+        assertFalse(data.isDirty());
+        CompoundTag root = RoadNbtIo.readCompressed(target);
+        assertTrue(root.contains("DataVersion"));
+        var restored = RoadBuilderPlacementSavedData.load(Level.OVERWORLD, root.getCompound("data"));
+        assertEquals(OPERATION_A, restored.ledger().operation(owner).orElseThrow().id());
+        assertEquals(List.of(WEST, EAST), restored.ledger().operation(OPERATION_A).orElseThrow().positions());
+
+        data.setDirty();
+        data.prepareAutosave();
+        data.savePlacementFile(target);
+        assertFalse(data.isDirty());
+        assertEquals(root, RoadNbtIo.readCompressed(target));
+    }
+
+    @Test
+    void immediateSaveRetriesAfterWriteFailure(@TempDir Path directory) throws IOException {
+        var data = RoadBuilderPlacementSavedData.load(Level.OVERWORLD, root(position(EAST, layerA())));
+        data.setDirty();
+        data.savePlacementFile(directory.resolve("missing").resolve("ownership.dat"));
+        assertTrue(data.isDirty());
+        Path target = directory.resolve("ownership.dat");
+        data.savePlacementFile(target);
+        assertFalse(data.isDirty());
+        assertEquals(data.save(new CompoundTag()), RoadNbtIo.readCompressed(target).getCompound("data"));
     }
 
     @Test
@@ -143,7 +235,7 @@ class RoadBuilderPlacementSavedDataTest {
         );
 
         CompoundTag saved = data.save(new CompoundTag());
-        assertEquals(2, saved.getInt("schema_version"));
+        assertEquals(3, saved.getInt("schema_version"));
         assertEquals(1, saved.getList("materializations", 10).size());
         RoadBuilderPlacementSavedData reloaded = RoadBuilderPlacementSavedData.load(
                 Level.OVERWORLD,
@@ -309,7 +401,7 @@ class RoadBuilderPlacementSavedDataTest {
 
     private static CompoundTag root(CompoundTag... positions) {
         CompoundTag root = new CompoundTag();
-        root.putInt("schema_version", RoadBuilderPlacementSavedData.CURRENT_SCHEMA_VERSION);
+        root.putInt("schema_version", 2);
         ListTag ownership = new ListTag();
         for (CompoundTag position : positions) {
             ownership.add(position);

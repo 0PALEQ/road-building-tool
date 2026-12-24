@@ -1,17 +1,20 @@
 package com.cookiecraftmods.roadbuilder.persistence;
 
 import com.cookiecraftmods.roadbuilder.placement.BlockChangeLayer;
+import com.cookiecraftmods.roadbuilder.placement.PlacementOperation;
 import com.cookiecraftmods.roadbuilder.placement.PlacementOperationId;
 import com.cookiecraftmods.roadbuilder.placement.PlacementOwnershipLimits;
 import com.cookiecraftmods.roadbuilder.placement.PlacementOwnershipLedger;
 import com.cookiecraftmods.roadbuilder.placement.PositionChangeStack;
 import com.cookiecraftmods.roadbuilder.placement.RoadMaterializationOwner;
 import com.mojang.serialization.DataResult;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntArrayTag;
 import net.minecraft.nbt.IntTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.LongArrayTag;
 import net.minecraft.nbt.LongTag;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
@@ -20,11 +23,15 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,7 +41,7 @@ import java.util.Set;
 import java.util.UUID;
 
 public final class RoadBuilderPlacementSavedData extends RoadSavedData {
-    public static final int CURRENT_SCHEMA_VERSION = 2;
+    public static final int CURRENT_SCHEMA_VERSION = 3;
     public static final int MAXIMUM_POSITION_COUNT =
             PlacementOwnershipLimits.DEFAULT_MAXIMUM_POSITION_COUNT;
     public static final long MAXIMUM_TOTAL_LAYER_COUNT =
@@ -47,6 +54,7 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
     private static final String OWNERSHIP_KEY = "ownership";
     private static final String MATERIALIZATIONS_KEY = "materializations";
     private static final String POSITION_KEY = "position";
+    private static final String POSITION_DELTAS_KEY = "position_deltas";
     private static final String LAYERS_KEY = "layers";
     private static final String OPERATION_KEY = "operation";
     private static final String BEFORE_STATE_KEY = "before_state";
@@ -61,6 +69,7 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
             MATERIALIZATIONS_KEY
     );
     private static final Set<String> POSITION_KEYS = Set.of(POSITION_KEY, LAYERS_KEY);
+    private static final Set<String> GROUP_KEYS = Set.of(POSITION_DELTAS_KEY, LAYERS_KEY);
     private static final Set<String> LAYER_KEYS = Set.of(
             OPERATION_KEY,
             BEFORE_STATE_KEY,
@@ -81,6 +90,7 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
     private final PlacementOwnershipLedger compatibleLedger;
     private final CompoundTag incompatibleRawTag;
     private final String incompatibilityReason;
+    private PlacementSavePreparation preparation;
 
     private RoadBuilderPlacementSavedData(ResourceKey<Level> dimension) {
         this.dimension = Objects.requireNonNull(dimension, "dimension");
@@ -152,7 +162,6 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
         Objects.requireNonNull(dimension, "dimension");
         Objects.requireNonNull(tag, "tag");
         Objects.requireNonNull(limits, "limits");
-        CompoundTag retainedRawTag = tag.copy();
 
         try {
             DecodedData decoded = decode(tag, limits);
@@ -166,7 +175,7 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
             String reason = message == null || message.isBlank()
                     ? exception.getClass().getSimpleName()
                     : message;
-            return new RoadBuilderPlacementSavedData(dimension, retainedRawTag, reason);
+            return new RoadBuilderPlacementSavedData(dimension, tag, reason);
         }
     }
 
@@ -191,6 +200,31 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
         return Optional.ofNullable(incompatibilityReason);
     }
 
+    public void prepareAutosave() {
+        if (!SYNCHRONOUS_FILE_SAVE || !isDirty() || compatibleLedger == null) {
+            return;
+        }
+        if (preparation == null || preparation.revision() != compatibleLedger.revision()) {
+            if (preparation != null && preparation.compressing()) {
+                return;
+            }
+            preparation = new PlacementSavePreparation(compatibleLedger);
+        }
+        preparation.advance(compatibleLedger);
+    }
+
+    // that's called only by targets whose vanilla SavedData compresses files on the server thread
+    void savePlacementFile(Path target) {
+        PlacementSavePreparation pending = preparation;
+        preparation = null;
+        if (pending == null || pending.revision() != compatibleLedger.revision()) {
+            pending = new PlacementSavePreparation(compatibleLedger);
+        }
+        if (pending.write(target, compatibleLedger)) {
+            setDirty(false);
+        }
+    }
+
         public Optional<CompoundTag> incompatibleRawTag() {
         return Optional.ofNullable(incompatibleRawTag).map(CompoundTag::copy);
     }
@@ -202,24 +236,43 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
             return incompatibleRawTag.copy();
         }
 
-        // SavedData supplies an empty compound, but clearing also keeps direct
-        // callers from accidentally producing a non-canonical root shape.
+        Map<List<BlockChangeLayer>, LongArrayList> groups = new HashMap<>();
+        compatibleLedger.forEachPositionStack((position, stack) ->
+                addPosition(groups, position, stack));
+        return encode(tag, groups, compatibleLedger.operations());
+    }
+
+    static void addPosition(Map<List<BlockChangeLayer>, LongArrayList> groups,
+                            BlockPos position, PositionChangeStack stack) {
+        groups.computeIfAbsent(stack.layers(), ignored -> new LongArrayList()).add(position.asLong());
+    }
+
+    static CompoundTag encode(CompoundTag tag, Map<List<BlockChangeLayer>, LongArrayList> groups,
+                              Collection<PlacementOperation> operations) {
         for (String key : List.copyOf(tag.getAllKeys())) {
             tag.remove(key);
         }
         tag.putInt(SCHEMA_VERSION_KEY, CURRENT_SCHEMA_VERSION);
 
         ListTag ownership = new ListTag();
-        compatibleLedger.forEachPositionStackInOrder((position, stack) -> {
+        Map<BlockState, CompoundTag> encodedStates = new IdentityHashMap<>();
+        groups.forEach((history, positions) -> {
             CompoundTag positionTag = new CompoundTag();
-            positionTag.putLong(POSITION_KEY, position.asLong());
+            long[] deltas = positions.toLongArray();
+            Arrays.sort(deltas);
+            for (int i = deltas.length - 1; i > 0; i--) {
+                deltas[i] -= deltas[i - 1];
+            }
+            positionTag.putLongArray(POSITION_DELTAS_KEY, deltas);
 
             ListTag layers = new ListTag();
-            for (BlockChangeLayer layer : stack.layers()) {
+            for (BlockChangeLayer layer : history) {
                 CompoundTag layerTag = new CompoundTag();
                 RoadNbtIo.putUuid(layerTag, OPERATION_KEY, layer.operationId().value());
-                layerTag.put(BEFORE_STATE_KEY, StrictBlockStateNbtCodec.write(layer.beforeState()));
-                layerTag.put(AFTER_STATE_KEY, StrictBlockStateNbtCodec.write(layer.afterState()));
+                layerTag.put(BEFORE_STATE_KEY,
+                        encodedStates.computeIfAbsent(layer.beforeState(), StrictBlockStateNbtCodec::write).copy());
+                layerTag.put(AFTER_STATE_KEY,
+                        encodedStates.computeIfAbsent(layer.afterState(), StrictBlockStateNbtCodec::write).copy());
                 layers.add(layerTag);
             }
             positionTag.put(LAYERS_KEY, layers);
@@ -228,7 +281,7 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
         tag.put(OWNERSHIP_KEY, ownership);
 
         ListTag materializations = new ListTag();
-        for (var operation : compatibleLedger.operations()) {
+        for (var operation : operations) {
             operation.materializationOwner().ifPresent(owner -> {
                 CompoundTag materializationTag = new CompoundTag();
                 RoadNbtIo.putUuid(materializationTag, OPERATION_KEY, operation.id().value());
@@ -250,9 +303,9 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
             throw malformed("schema_version must be an int");
         }
         int schemaVersion = schemaVersionTag.getAsInt();
-        if (schemaVersion != 1 && schemaVersion != CURRENT_SCHEMA_VERSION) {
+        if (schemaVersion < 1 || schemaVersion > CURRENT_SCHEMA_VERSION) {
             throw malformed("unsupported placement ownership schema version "
-                    + schemaVersion + "; expected 1 or " + CURRENT_SCHEMA_VERSION);
+                    + schemaVersion + "; expected 1 through " + CURRENT_SCHEMA_VERSION);
         }
         requireExactKeys(root, schemaVersion == 1 ? ROOT_KEYS_V1 : ROOT_KEYS_V2, "root");
 
@@ -269,15 +322,24 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
         long totalLayers = 0;
         for (int positionIndex = 0; positionIndex < ownership.size(); positionIndex++) {
             CompoundTag positionTag = ownership.getCompound(positionIndex);
-            requireExactKeys(positionTag, POSITION_KEYS, "ownership[" + positionIndex + "]");
-
-            Tag rawPosition = positionTag.get(POSITION_KEY);
-            if (!(rawPosition instanceof LongTag positionLong)) {
-                throw malformed("ownership[" + positionIndex + "].position must be a long");
+            String entryPath = "ownership[" + positionIndex + "]";
+            long[] deltas;
+            if (schemaVersion < 3) {
+                requireExactKeys(positionTag, POSITION_KEYS, entryPath);
+                if (!(positionTag.get(POSITION_KEY) instanceof LongTag positionLong)) {
+                    throw malformed(entryPath + ".position must be a long");
+                }
+                deltas = new long[]{positionLong.getAsLong()};
+            } else {
+                requireExactKeys(positionTag, GROUP_KEYS, entryPath);
+                if (!(positionTag.get(POSITION_DELTAS_KEY) instanceof LongArrayTag positions)
+                        || positions.size() == 0) {
+                    throw malformed(entryPath + ".position_deltas must be a non-empty long array");
+                }
+                deltas = positions.getAsLongArray();
             }
-            BlockPos position = BlockPos.of(positionLong.getAsLong()).immutable();
-            if (stacks.containsKey(position)) {
-                throw malformed("duplicate ownership position: " + position.toShortString());
+            if (deltas.length > limits.maximumPositions() - stacks.size()) {
+                throw malformed("ownership position count exceeds " + limits.maximumPositions());
             }
 
             Tag rawLayers = positionTag.get(LAYERS_KEY);
@@ -291,7 +353,7 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
             if (layers.size() > limits.maximumStackDepth()) {
                 throw malformed("ownership stack depth exceeds " + limits.maximumStackDepth());
             }
-            totalLayers += layers.size();
+            totalLayers += (long) layers.size() * deltas.length;
             if (totalLayers > limits.maximumTotalLayers()) {
                 throw malformed("ownership total layer count exceeds "
                         + limits.maximumTotalLayers());
@@ -309,8 +371,8 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
                         path + ".operation"
                 );
                 if (!operationIds.add(operationId)) {
-                    throw malformed("operation appears more than once at position "
-                            + position.toShortString() + ": " + operationId);
+                    throw malformed("operation appears more than once in "
+                            + entryPath + ": " + operationId);
                 }
 
                 BlockState beforeState = readBlockState(
@@ -323,7 +385,19 @@ public final class RoadBuilderPlacementSavedData extends RoadSavedData {
                 );
                 decodedLayers.add(new BlockChangeLayer(operationId, beforeState, afterState));
             }
-            stacks.put(position, PositionChangeStack.restore(decodedLayers));
+            PositionChangeStack stack = PositionChangeStack.restore(decodedLayers);
+            long packed = 0;
+            for (int i = 0; i < deltas.length; i++) {
+                long next = packed + deltas[i];
+                if (i > 0 && next <= packed) {
+                    throw malformed(entryPath + " positions must be strictly increasing");
+                }
+                packed = next;
+                BlockPos position = BlockPos.of(packed);
+                if (stacks.putIfAbsent(position, stack) != null) {
+                    throw malformed("duplicate ownership position: " + position.toShortString());
+                }
+            }
         }
 
         validateCrossStackOrdering(stacks.values());

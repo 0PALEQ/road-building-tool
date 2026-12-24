@@ -62,6 +62,65 @@ class IncrementalPlacementJobServiceTest {
     }
 
     @Test
+    void protectedBlocksRequireTheExactConfirmedDataForBothPlacementPaths() {
+        for (boolean queued : List.of(false, true)) {
+            Fixture fixture = fixture();
+            var world = fixture.world;
+            var first = position(0);
+            var second = position(1);
+            world.states.put(first, Blocks.CHEST.defaultBlockState());
+            world.states.put(second, Blocks.OAK_SIGN.defaultBlockState());
+            var data = new CompoundTag();
+            data.putString("text", "original");
+            java.util.function.Function<Map<BlockPos, BlockEntityClearance.Obstacle>, Object> submit = approved -> {
+                world.clearance = new BlockEntityClearance(approved,
+                        (pos, state) -> pos.equals(second) ? data : new CompoundTag(),
+                        pos -> world.setBlockState(pos, Blocks.AIR.defaultBlockState()));
+                if (!queued) return new BlockPlanCommitter().commit(OPERATION_ID, fixture.plan, world, fixture.ledger);
+                return new IncrementalPlacementJobService(1).enqueueIfExpensive(PLAYER_ID, OPERATION_ID,
+                        fixture.plan, Optional.of(RoadMaterializationOwner.segment(fixture.mutation.placedSegments().get(0).id())),
+                        List.of(), fixture.mutation, world, fixture.ledger, fixture.graph, fixture.jobs);
+            };
+            submit.apply(Map.of());
+            var approval = world.clearance.pending();
+            assertEquals(2, approval.size());
+            assertEquals(0, world.ordinaryWrites);
+            assertTrue(fixture.jobs.jobs().isEmpty());
+            assertTrue(fixture.ledger.operations().isEmpty());
+
+            data.putString("text", "edited");
+            submit.apply(approval);
+            assertEquals(0, world.ordinaryWrites);
+            assertTrue(fixture.jobs.jobs().isEmpty());
+            assertTrue(fixture.ledger.operations().isEmpty());
+            data.putString("text", "original");
+            world.states.put(position(2), Blocks.BARREL.defaultBlockState());
+            submit.apply(approval);
+            assertEquals(0, world.ordinaryWrites);
+            world.states.put(position(2), Blocks.DIRT.defaultBlockState());
+
+            Object result = submit.apply(approval);
+            if (queued) {
+                var job = assertInstanceOf(IncrementalPlacementJobService.EnqueueResult.Queued.class, result).job();
+                assertTrue(world.blockState(first).isAir());
+                assertTrue(world.blockState(second).isAir());
+                var resumed = RoadBuilderConstructionJobSavedData.load(Level.OVERWORLD,
+                        fixture.jobs.save(new CompoundTag())).job(job.id()).orElseThrow();
+                world.clearance = null;
+                var tick = new IncrementalPlacementJobService(1).tick(resumed, 3, world, fixture.ledger, fixture.graph);
+                assertEquals(IncrementalPlacementJobService.TickOutcome.COMPLETED, tick.outcome());
+            } else {
+                assertInstanceOf(PlacementCommitResult.Success.class, result);
+            }
+            assertTrue(world.blockState(first).is(Blocks.GRAY_CONCRETE));
+            assertInstanceOf(PlacementRemovalResult.Success.class,
+                    new PlacementRemovalService().remove(OPERATION_ID, RemovalMode.SAFE, world, fixture.ledger));
+            assertTrue(world.blockState(first).isAir());
+            assertTrue(world.blockState(second).isAir());
+        }
+    }
+
+    @Test
     void resumedPlacementKeepsActualSourcesButPublishesStableRestorationStates() {
         Fixture fixture = fixture();
         var wetDecoration = Blocks.SEA_PICKLE.defaultBlockState()
@@ -614,6 +673,10 @@ class IncrementalPlacementJobServiceTest {
     }
 
     private static final class MapWorld implements PlacementBlockWorld {
+        private BlockEntityClearance clearance;
+
+        @Override public BlockEntityClearance blockEntityClearance() { return clearance; }
+
         private final Map<BlockPos, BlockState> states = new HashMap<>();
         private BlockPos rejectedRestoration;
         private boolean disturbLaterCellOnOrdinaryWrite;
