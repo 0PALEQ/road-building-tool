@@ -2,7 +2,6 @@ package com.cookiecraftmods.roadbuilder.placement;
 
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.network.RoadSegment;
-import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
 import com.cookiecraftmods.roadbuilder.persistence.RoadTreeSchematics;
 import com.cookiecraftmods.roadbuilder.preset.MedianTrees;
 import com.cookiecraftmods.roadbuilder.preset.RoadMaterialNoise;
@@ -26,8 +25,8 @@ final class MedianTreePlanner {
         List<RoadDecoration> trees = new ArrayList<>();
         Map<TreeRowEndpoint, RoadDecorationStations.Spacing> continuingBands = new HashMap<>();
         for (RoadSegment segment : segments) {
-            boolean tunnel = segment.presetSnapshot().structure().type() == RoadStructureSettings.Type.TUNNEL;
-            int interval = segment.presetSnapshot().structure().decorationSpacing().trees();
+            var structure = segment.presetSnapshot().structure();
+            int interval = structure.decorationSpacing().trees();
             int column = 0;
             for (RoadSurfaceBand band : segment.presetSnapshot().surfaceBands()) {
                 if (hasTrees(band)) {
@@ -39,7 +38,7 @@ final class MedianTreePlanner {
                     var spacing = continuingBands.getOrDefault(start, new RoadDecorationStations.Spacing(interval, 0));
                     continuingBands.put(end, RoadDecorationStations.visit(segment.referenceGeometry(), center, interval,
                             spacing, (sample, station) -> {
-                                if (!tunnel) {
+                                if (structure.allowsMedianTrees()) {
                                     RoadDecoration tree = treeAt(placement, sample.position(), band, station);
                                     if (tree != null) {
                                         trees.add(tree);

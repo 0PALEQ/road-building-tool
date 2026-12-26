@@ -39,17 +39,16 @@ final class StreetLampPlanner {
         Map<RowEndpoint, RoadDecorationStations.Spacing> continuingRows = new HashMap<>();
         for (RoadSegment segment : segments) {
             RoadPresetSnapshot preset = segment.presetSnapshot();
-            var type = preset.structure().type();
+            boolean allowsTrees = preset.structure().allowsMedianTrees();
             List<LampRow> rows = rows(preset);
             boolean narrow = rows.size() == 2 && rows.get(0).side() == 1
                     && rows.get(0).mountOffset() - rows.get(1).mountOffset() <= STAGGERED_ROW_DISTANCE;
             for (LampRow row : rows) {
                 boolean hasTrees = row.band() != null && MedianTreePlanner.hasTrees(row.band());
-                boolean viaduct = type == RoadStructureSettings.Type.VIADUCT;
                 if (hasTrees) {
-                    planRow(lamps, continuingRows, segment, row, narrow, true, !viaduct);
+                    planRow(lamps, continuingRows, segment, row, narrow, true, allowsTrees);
                 }
-                if (!hasTrees || viaduct) {
+                if (!hasTrees || !allowsTrees) {
                     planRow(lamps, continuingRows, segment, row, narrow, false, true);
                 }
             }

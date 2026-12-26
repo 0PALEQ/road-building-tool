@@ -329,7 +329,7 @@
   "screen.roadbuilder.preset_editor.median_trees.birch": "Birch",
   "screen.roadbuilder.preset_editor.median_trees.oak": "Oak",
   "screen.roadbuilder.preset_editor.median_trees.mixed": "Birch and oak",
-  "screen.roadbuilder.preset_editor.median_trees_hint": "Trees are planted every 20 blocks on grass medians at least %s blocks wide.",
+  "screen.roadbuilder.preset_editor.median_trees_hint": "Trees are planted only on Basic road sections with grass medians at least %s blocks wide.",
   "screen.roadbuilder.preset_editor.title": "Road Preset Editor",
   "screen.roadbuilder.preset_editor.loading": "Loading the authoritative road definition...",
   "screen.roadbuilder.preset_editor.load_timeout": "The road definition did not arrive. Try again.",

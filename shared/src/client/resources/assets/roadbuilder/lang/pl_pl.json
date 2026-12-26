@@ -4,7 +4,7 @@
   "screen.roadbuilder.preset_editor.median_trees.birch": "Brzozy",
   "screen.roadbuilder.preset_editor.median_trees.oak": "Dęby",
   "screen.roadbuilder.preset_editor.median_trees.mixed": "Brzozy i dęby",
-  "screen.roadbuilder.preset_editor.median_trees_hint": "Drzewa są sadzone co 20 bloków na pasach zieleni o szerokości co najmniej %s bloków.",
+  "screen.roadbuilder.preset_editor.median_trees_hint": "Drzewa są sadzone tylko na podstawowych odcinkach drogi z pasem zieleni o szerokości co najmniej %s bloków.",
   "message.roadbuilder.graph_changed": "Sieć dróg się zmieniła. Zaznacz odcinki ponownie.",
   "message.roadbuilder.batch_replaced": "Zmieniono %s odc.",
   "message.roadbuilder.batch_removed": "Rozebrano %s odc.",

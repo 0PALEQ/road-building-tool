@@ -33,6 +33,10 @@ public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quay
         return new RoadStructureSettings(Type.LEGACY, sunkenRoad, QuaySide.NONE);
     }
 
+    public boolean allowsMedianTrees() {
+        return type == Type.BASIC;
+    }
+
     public RoadStructureSettings withSunkenRoad(boolean enabled) {
         return new RoadStructureSettings(type, enabled, quaySide, streetLamps, decorationSpacing);
     }

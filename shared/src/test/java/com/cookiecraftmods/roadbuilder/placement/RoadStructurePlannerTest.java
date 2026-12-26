@@ -309,6 +309,46 @@ class RoadStructurePlannerTest {
     }
 
     @Test
+    void nonBasicRoadsSkipTreesEvenWhenTheMedianMatchesTheDeckMaterial() {
+        var grass = MinecraftIds.id("minecraft", "grass_block");
+        var stone = MinecraftIds.id("minecraft", "smooth_stone");
+        var pavement = new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, MinecraftIds.id("minecraft", "gray_concrete"));
+        var median = new RoadSurfaceBand(RoadSurfaceRole.GRASS_MEDIAN, 3,
+                grass, RoadMarkingPattern.CONTINUOUS, List.of(grass, stone), List.of(), MedianTrees.MIXED);
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 64, 10.5), new RoadPoint(63.5, 64, 10.5));
+        for (var type : List.of(RoadStructureSettings.Type.VIADUCT, RoadStructureSettings.Type.SOLID_BASE,
+                RoadStructureSettings.Type.LEGACY, RoadStructureSettings.Type.TUNNEL)) {
+            var structure = new RoadStructureSettings(type, false, RoadStructureSettings.QuaySide.NONE);
+            boolean tunnel = type == RoadStructureSettings.Type.TUNNEL;
+            var plan = lampRoad(List.of(pavement, median, pavement), geometry, structure, tunnel ? 76 : 50);
+            assertTrue(medianTrunks(plan).isEmpty(), type.name());
+            if (tunnel) {
+                assertTrue(lampBases(plan).isEmpty());
+            } else {
+                assertEquals(Set.of(new BlockPos(15, 65, 10), new BlockPos(30, 65, 10),
+                        new BlockPos(45, 65, 10), new BlockPos(60, 65, 10)), lampBases(plan), type.name());
+            }
+        }
+    }
+
+    @Test
+    void treesResumeAtTheNextIntervalWhenAutomaticRoadsReturnToBasic() {
+        var road = RoadId.create();
+        var first = RoadNodeId.create();
+        var second = RoadNodeId.create();
+        var automatic = RoadStructureSettings.AUTOMATIC.withStreetLamps(false);
+        var basic = automatic.resolve(RoadStructureSettings.Type.BASIC);
+        var solid = automatic.resolve(RoadStructureSettings.Type.SOLID_BASE);
+        var segments = List.of(
+                segmentWithMedian(road, RoadNodeId.create(), first, 0.5, 31.5, 3, MedianTrees.MIXED, basic),
+                segmentWithMedian(road, first, second, 31.5, 47.5, 3, MedianTrees.MIXED, solid),
+                segmentWithMedian(road, second, RoadNodeId.create(), 47.5, 63.5, 3, MedianTrees.MIXED, basic));
+        var plan = success(new RoadMaterializationPlanner().plan(Level.OVERWORLD, segments,
+                new MapWorld(64), position -> false, new ConstructionLimits(512, 131072)));
+        assertEquals(Set.of(new BlockPos(20, 65, 2), new BlockPos(60, 65, 2)), medianTrunks(plan));
+    }
+
+    @Test
     void customLampAndTreeIntervalsSkipCollidingLamps() {
         var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
         var grass = MinecraftIds.id("minecraft", "grass_block");
@@ -762,6 +802,11 @@ class RoadStructurePlannerTest {
 
     private static RoadSegment segmentWithMedian(RoadId road, RoadNodeId start, RoadNodeId end,
             double startX, double endX, int width, MedianTrees trees) {
+        return segmentWithMedian(road, start, end, startX, endX, width, trees, RoadStructureSettings.BASIC);
+    }
+
+    private static RoadSegment segmentWithMedian(RoadId road, RoadNodeId start, RoadNodeId end,
+            double startX, double endX, int width, MedianTrees trees, RoadStructureSettings structure) {
         var asphalt = MinecraftIds.id("minecraft", "gray_concrete");
         var grass = MinecraftIds.id("minecraft", "grass_block");
         var bands = List.of(new RoadSurfaceBand(RoadSurfaceRole.PAVEMENT, 3, asphalt),
@@ -769,7 +814,7 @@ class RoadStructurePlannerTest {
                         grass, RoadMarkingPattern.CONTINUOUS, List.of(grass), List.of(), trees));
         var lane = new LaneComponent(LaneType.VEHICLE, 3, -width / 2.0, LaneTravelDirection.FORWARD);
         var preset = new RoadPresetSnapshot(3 + width, asphalt, List.of(lane), bands)
-                .withStructure(RoadStructureSettings.BASIC);
+                .withStructure(structure);
         var geometry = new StraightGeometry(new RoadPoint(startX, 64, 1), new RoadPoint(endX, 64, 1));
         return RoadSegment.straight(RoadSegmentId.create(), road, start, end, geometry,
                 MinecraftIds.id("roadbuilder", "median_trees"), 1, preset,
