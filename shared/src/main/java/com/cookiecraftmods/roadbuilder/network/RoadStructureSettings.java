@@ -37,6 +37,10 @@ public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quay
         return type == Type.BASIC;
     }
 
+    public boolean forcesTerrain() {
+        return type == Type.BASIC && sunkenRoad;
+    }
+
     public RoadStructureSettings withSunkenRoad(boolean enabled) {
         return new RoadStructureSettings(type, enabled, quaySide, streetLamps, decorationSpacing);
     }
@@ -51,7 +55,7 @@ public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quay
 
     public RoadStructureSettings reversed() {
         return switch (quaySide) {
-            case NONE -> this;
+            case NONE, BOTH -> this;
             case LEFT -> new RoadStructureSettings(type, sunkenRoad, QuaySide.RIGHT, streetLamps, decorationSpacing);
             case RIGHT -> new RoadStructureSettings(type, sunkenRoad, QuaySide.LEFT, streetLamps, decorationSpacing);
         };
@@ -70,7 +74,7 @@ public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quay
         // Keep the two values used by the former Sunken Road boolean readable.
         int typeId = switch (type) {
             case LEGACY -> sunkenRoad ? 1 : 0;
-            case BASIC -> 16 + quaySide.ordinal() * 2 + (sunkenRoad ? 1 : 0);
+            case BASIC -> (quaySide == QuaySide.BOTH ? 26 : 16 + quaySide.ordinal() * 2) + (sunkenRoad ? 1 : 0);
             case VIADUCT -> 22;
             case SOLID_BASE -> 23;
             case TUNNEL -> 24;
@@ -88,7 +92,8 @@ public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quay
             case 22 -> new RoadStructureSettings(Type.VIADUCT, false, QuaySide.NONE);
             case 23 -> new RoadStructureSettings(Type.SOLID_BASE, false, QuaySide.NONE);
             case 24 -> new RoadStructureSettings(Type.TUNNEL, false, QuaySide.NONE);
-            case 32, 33, 34, 35, 36, 37 ->
+            case 26, 27 -> new RoadStructureSettings(Type.BASIC, typeId == 27, QuaySide.BOTH);
+            case 32, 33, 34, 35, 36, 37, 38, 39 ->
                     new RoadStructureSettings(Type.AUTOMATIC, (typeId & 1) == 1, QuaySide.values()[(typeId - 32) / 2]);
             default -> throw new IllegalArgumentException("invalid road structure settings " + id);
         };
@@ -100,6 +105,13 @@ public record RoadStructureSettings(Type type, boolean sunkenRoad, QuaySide quay
     }
 
     public enum QuaySide {
-        NONE, LEFT, RIGHT
+        NONE, LEFT, RIGHT, BOTH;
+
+        public boolean left() { return this == LEFT || this == BOTH; }
+        public boolean right() { return this == RIGHT || this == BOTH; }
+
+        public static QuaySide of(boolean left, boolean right) {
+            return left ? (right ? BOTH : LEFT) : (right ? RIGHT : NONE);
+        }
     }
 }

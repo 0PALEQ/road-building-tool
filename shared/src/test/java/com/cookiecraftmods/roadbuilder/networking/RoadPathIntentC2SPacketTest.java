@@ -31,8 +31,13 @@ class RoadPathIntentC2SPacketTest {
 
     @Test
     void placementAndReplacementTransmitExplicitStructureAndQuaySide() {
-        var settings = new RoadStructureSettings(RoadStructureSettings.Type.BASIC, true,
-                RoadStructureSettings.QuaySide.LEFT);
+        for (var side : RoadStructureSettings.QuaySide.values()) {
+            assertStructureRoundTrip(new RoadStructureSettings(RoadStructureSettings.Type.BASIC, true, side)
+                    .withDecorations(false, new RoadDecorationSpacing(8, 24)));
+        }
+    }
+
+    private static void assertStructureRoundTrip(RoadStructureSettings settings) {
         var path = RoadPathIntentC2SPacket.current(REQUEST_ID, DIMENSION, PRESET, 1,
                 RoadPathIntentC2SPacket.PathType.STRAIGHT,
                 List.of(new RoadPoint(0, 64, 0), new RoadPoint(30, 64, 0))).withStructure(settings);

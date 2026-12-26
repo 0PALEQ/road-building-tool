@@ -13,6 +13,17 @@ public final class RoadGuiDrawing {
     private RoadGuiDrawing() {
     }
 
+    static void drawPopup(GuiGraphics graphics, Runnable draw) {
+        var pose = graphics.pose();
+        pose.pushPose();
+        try {
+            pose.translate(0, 0, 10);
+            draw.run();
+        } finally {
+            pose.popPose();
+        }
+    }
+
     static void batchFills(GuiGraphics graphics, Runnable draw) {
         graphics.drawManaged(draw);
     }

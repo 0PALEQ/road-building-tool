@@ -170,6 +170,94 @@ class RoadStructurePlannerTest {
     }
 
     @Test
+    void automaticAndLegacyFillStayLocalAtTheEdgeOfARaisedShelf() {
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 70, 1.5), new RoadPoint(20.5, 70, 1.5));
+        var world = new MapWorld(0);
+        for (int x = -5; x <= 25; x++) {
+            for (int z = -4; z <= 6; z++) {
+                int groundY = x >= 9 && x <= 11 ? 60 : 66;
+                world.states.put(new BlockPos(x, groundY, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        var planner = new RoadStructurePlanner();
+        var surface = surface(70, 3, 21);
+        for (var settings : List.of(RoadStructureSettings.AUTOMATIC.resolve(RoadStructureSettings.Type.BASIC),
+                RoadStructureSettings.LEGACY)) {
+            var span = new RoadStructurePlanner.StructureSpan(geometry, 3, List.of(), settings, null);
+            var plan = success(planner.addStructures(surface, world, List.of(span), pos -> false, 5_000));
+            assertBlock(plan, new BlockPos(5, 67, -3), Blocks.GRASS_BLOCK);
+            assertTrue(plan.positions().stream().noneMatch(pos -> pos.getY() <= 60));
+        }
+    }
+
+    @Test
+    void forcedBasicFollowsFallingGroundBeyondTheOriginalDrop() {
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 74, 1.5), new RoadPoint(20.5, 74, 1.5));
+        var span = new RoadStructurePlanner.StructureSpan(geometry, 3, List.of(),
+                RoadStructureSettings.BASIC.withSunkenRoad(true), null);
+        var world = new MapWorld(60);
+        for (int x = 0; x <= 20; x++) {
+            for (int z = -4; z <= 2; z++) {
+                world.states.put(new BlockPos(x, 64, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        var planner = new RoadStructurePlanner();
+        var surface = surface(74, 3, 21);
+        var plan = success(planner.addStructures(surface, world, List.of(span), pos -> false, 20_000));
+        assertBlock(plan, new BlockPos(10, 65, 1), Blocks.DIRT);
+        for (int distance = 1; distance <= 13; distance++) {
+            assertBlock(plan, new BlockPos(10, 74 - distance, -distance), Blocks.GRASS_BLOCK);
+            assertBlock(plan, new BlockPos(10, 74 - distance, 2 + distance), Blocks.GRASS_BLOCK);
+        }
+        assertBlock(plan, new BlockPos(10, 61, -5), Blocks.DIRT);
+        assertFalse(plan.positions().contains(new BlockPos(10, 60, -14)));
+        assertEquals(new BlockPlanResult.Failure(BlockPlanFailureCode.BLOCK_LIMIT_EXCEEDED),
+                planner.addStructures(surface, world, List.of(span), pos -> false, 1_000));
+    }
+
+    @Test
+    void forcedFillFindsTheBottomBeyondTheBridgeScanAndProtectsOccupiedColumns() {
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 150, 0.5), new RoadPoint(6.5, 150, 0.5));
+        var span = new RoadStructurePlanner.StructureSpan(geometry, 1, List.of(),
+                RoadStructureSettings.BASIC.withSunkenRoad(true), null);
+        var world = new MapWorld(149);
+        for (int y = 21; y < 150; y++) {
+            world.states.put(new BlockPos(3, y, 0), Blocks.AIR.defaultBlockState());
+            world.states.put(new BlockPos(3, y, 1), Blocks.WATER.defaultBlockState());
+            world.states.put(new BlockPos(3, y, -1), Blocks.AIR.defaultBlockState());
+        }
+        world.blockEntities.add(new BlockPos(3, 25, -1));
+        var plan = success(new RoadStructurePlanner().addStructures(surface(150, 1, 7), world,
+                List.of(span), pos -> false, 1_000));
+        assertBlock(plan, new BlockPos(3, 21, 0), Blocks.DIRT);
+        assertBlock(plan, new BlockPos(3, 21, 1), Blocks.DIRT);
+        assertBlock(plan, new BlockPos(3, 149, 1), Blocks.GRASS_BLOCK);
+        assertFalse(plan.positions().contains(new BlockPos(3, 25, -1)));
+    }
+
+    @Test
+    void quaySidesIndependentlyReplaceTheSlopeAndTogetherFillTheWholeWidth() {
+        var geometry = new StraightGeometry(new RoadPoint(0.5, 74, 1.5), new RoadPoint(20.5, 74, 1.5));
+        for (var side : RoadStructureSettings.QuaySide.values()) {
+            if (side == RoadStructureSettings.QuaySide.NONE) continue;
+            var settings = new RoadStructureSettings(RoadStructureSettings.Type.BASIC, true, side);
+            var span = new RoadStructurePlanner.StructureSpan(geometry, 3, List.of(), settings, null);
+            var plan = success(new RoadStructurePlanner().addStructures(surface(74, 3, 21),
+                    new MapWorld(64), List.of(span), pos -> false, 20_000));
+            for (int y = 65; y < 74; y++) {
+                assertBlock(plan, new BlockPos(10, y, 0), side.left() ? Blocks.POLISHED_ANDESITE : Blocks.DIRT);
+                assertBlock(plan, new BlockPos(10, y, 1),
+                        side.left() && side.right() ? Blocks.POLISHED_ANDESITE : Blocks.DIRT);
+                assertBlock(plan, new BlockPos(10, y, 2), side.right() ? Blocks.POLISHED_ANDESITE : Blocks.DIRT);
+            }
+            assertEquals(side.left(), plan.positions().contains(new BlockPos(10, 75, -1)));
+            assertEquals(side.right(), plan.positions().contains(new BlockPos(10, 75, 3)));
+            assertEquals(!side.left(), plan.positions().contains(new BlockPos(10, 65, -9)));
+            assertEquals(!side.right(), plan.positions().contains(new BlockPos(10, 65, 11)));
+        }
+    }
+
+    @Test
     void forcedBasicCutUsesASlopeWhereAutomaticBasicBuildsARetainingWall() {
         int roadY = 64;
         var geometry = new StraightGeometry(new RoadPoint(0.5, roadY, 1.5),

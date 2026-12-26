@@ -219,6 +219,7 @@ final class RoadStructureProfile {
             return switch (settings().quaySide()) {
                 case LEFT -> side > 0;
                 case RIGHT -> side < 0;
+                case BOTH -> true;
                 case NONE -> false;
             };
         }

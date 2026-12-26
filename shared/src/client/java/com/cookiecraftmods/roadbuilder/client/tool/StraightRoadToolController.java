@@ -98,10 +98,10 @@ public final class StraightRoadToolController {
     private RoadLaneGraph.ConnectionPoint hoveredLaneConnectionPoint;
     private CursorTargetResult cursorResult = CursorTargetResult.failure(CursorTargetProblem.NO_WORLD);
     private CursorTarget startTarget;
-    private boolean sunkenRoad;
+    private boolean structureMenuOpen;
     private boolean streetLamps = true;
     private RoadDecorationSpacing decorationSpacing = RoadDecorationSpacing.DEFAULTS;
-    private RoadStructureSettings.Type structureType = RoadStructureSettings.Type.AUTOMATIC;
+    private RoadTypeChoice roadType = RoadTypeChoice.AUTOMATIC;
     private RoadStructureSettings.QuaySide quaySide = RoadStructureSettings.QuaySide.NONE;
     private boolean preserveReplacementType = true;
     private boolean parallelEnabled;
@@ -416,6 +416,10 @@ public final class StraightRoadToolController {
                 cancelInteractiveStep();
                 return true;
             }
+            if (structureMenuOpen) {
+                structureMenuOpen = false;
+                return true;
+            }
             if (overParallelToggle(client)) {
                 if (pendingPlacementRequestId == null) {
                     parallelOffset = -parallelOffset;
@@ -456,6 +460,7 @@ public final class StraightRoadToolController {
                 window.getGuiScaledHeight()
         );
 
+        if (updateStructureMenu(layout, guiX, guiY)) return true;
         if (layout.parallelToggleButton().contains(guiX, guiY)) {
             if (pendingPlacementRequestId == null) {
                 int magnitude = Math.max(1, Math.min(256, Math.abs(parallelOffset) + (verticalOffset > 0 ? 1 : -1)));
@@ -471,47 +476,63 @@ public final class StraightRoadToolController {
         return true;
     }
 
-    public boolean sunkenRoad() { return sunkenRoad; }
-
-    public RoadStructureSettings.Type structureType() {
-        return activeTool == RoadBuilderTool.REPLACE && preserveReplacementType
-                ? RoadStructureSettings.Type.LEGACY : structureType;
+    public RoadTypeChoice roadType() {
+        return activeTool == RoadBuilderTool.REPLACE && preserveReplacementType ? RoadTypeChoice.KEEP : roadType;
     }
 
     public RoadStructureSettings.QuaySide quaySide() {
         return quaySide;
     }
 
-    public boolean allowsTerrainOptions() {
-        return structureType() == RoadStructureSettings.Type.BASIC
-                || structureType() == RoadStructureSettings.Type.AUTOMATIC;
+    public List<RoadTypeChoice> structureOptions() {
+        return RoadTypeChoice.options(activeTool == RoadBuilderTool.REPLACE);
+    }
+
+    public boolean updateStructureMenu(RoadBuilderToolbarLayout layout, double x, double y) {
+        boolean quay = roadType() == RoadTypeChoice.QUAY;
+        structureMenuOpen = selectedGroup == RoadBuilderToolGroup.ROADS
+                && (layout.structureTypeButton(quay).contains(x, y)
+                || structureMenuOpen && hoveredStructureOption(layout, x, y) != null);
+        return structureMenuOpen;
+    }
+
+    private RoadTypeChoice hoveredStructureOption(RoadBuilderToolbarLayout layout, double x, double y) {
+        var options = structureOptions();
+        for (int i = 0; i < options.size(); i++) {
+            if (layout.structureOption(roadType() == RoadTypeChoice.QUAY, i, options.size()).contains(x, y)) {
+                return options.get(i);
+            }
+        }
+        return null;
     }
 
     private RoadStructureSettings selectedStructure() {
-        boolean basic = allowsTerrainOptions();
-        return new RoadStructureSettings(structureType, basic && sunkenRoad,
-                basic ? quaySide : RoadStructureSettings.QuaySide.NONE, streetLamps, decorationSpacing);
+        return roadType().settings(quaySide).withDecorations(streetLamps, decorationSpacing);
     }
 
-    private void cycleStructureType() {
-        if (activeTool == RoadBuilderTool.REPLACE) {
-            if (preserveReplacementType) {
-                preserveReplacementType = false;
-                structureType = RoadStructureSettings.Type.AUTOMATIC;
-                return;
+    boolean handleStructureClick(RoadBuilderToolbarLayout layout, double x, double y) {
+        if (selectedGroup != RoadBuilderToolGroup.ROADS) return false;
+        boolean enabled = pendingPlacementRequestId == null && !placementJob.isActive();
+        if (updateStructureMenu(layout, x, y)) {
+            var choice = hoveredStructureOption(layout, x, y);
+            if (enabled && choice != null) {
+                structureMenuOpen = false;
+                if (activeTool == RoadBuilderTool.REPLACE) preserveReplacementType = choice == RoadTypeChoice.KEEP;
+                if (choice != RoadTypeChoice.KEEP) {
+                    if (choice != roadType) quaySide = RoadStructureSettings.QuaySide.NONE;
+                    roadType = choice;
+                }
             }
-            if (structureType == RoadStructureSettings.Type.TUNNEL) {
-                preserveReplacementType = true;
-                return;
-            }
+            return true;
         }
-        structureType = switch (structureType) {
-            case AUTOMATIC -> RoadStructureSettings.Type.BASIC;
-            case BASIC -> RoadStructureSettings.Type.VIADUCT;
-            case VIADUCT -> RoadStructureSettings.Type.SOLID_BASE;
-            case SOLID_BASE -> RoadStructureSettings.Type.TUNNEL;
-            case TUNNEL, LEGACY -> RoadStructureSettings.Type.AUTOMATIC;
-        };
+        if (roadType() != RoadTypeChoice.QUAY) return false;
+        boolean left = layout.quayButton(true).contains(x, y);
+        boolean right = layout.quayButton(false).contains(x, y);
+        if (!left && !right) return false;
+        if (enabled) {
+            quaySide = RoadStructureSettings.QuaySide.of(quaySide.left() ^ left, quaySide.right() ^ right);
+        }
+        return true;
     }
 
     public boolean parallelEnabled() { return parallelEnabled; }
@@ -965,6 +986,10 @@ public final class StraightRoadToolController {
                 window.getGuiScaledHeight()
         );
 
+        if (handleStructureClick(layout, guiX, guiY)) {
+            if (pendingPlacementRequestId == null && !placementJob.isActive()) rebuildPreview(client);
+            return;
+        }
         if (layout.settingsButton().contains(guiX, guiY)) {
             RoadBuilderClient.openSettings(client);
             return;
@@ -1014,33 +1039,6 @@ public final class StraightRoadToolController {
             }
         }
         if (selectedGroup == RoadBuilderToolGroup.ROADS) {
-            if (layout.structureTypeButton().contains(guiX, guiY)) {
-                if (pendingPlacementRequestId == null && !placementJob.isActive()) {
-                    cycleStructureType();
-                    rebuildPreview(client);
-                }
-                return;
-            }
-            if (layout.sunkenRoadButton().contains(guiX, guiY)) {
-                if (allowsTerrainOptions()
-                        && pendingPlacementRequestId == null && !placementJob.isActive()) {
-                    sunkenRoad = !sunkenRoad;
-                    rebuildPreview(client);
-                }
-                return;
-            }
-            if (layout.quaySideButton().contains(guiX, guiY)) {
-                if (allowsTerrainOptions()
-                        && pendingPlacementRequestId == null && !placementJob.isActive()) {
-                    quaySide = switch (quaySide) {
-                        case NONE -> RoadStructureSettings.QuaySide.LEFT;
-                        case LEFT -> RoadStructureSettings.QuaySide.RIGHT;
-                        case RIGHT -> RoadStructureSettings.QuaySide.NONE;
-                    };
-                    rebuildPreview(client);
-                }
-                return;
-            }
             if (layout.parallelToggleButton().contains(guiX, guiY)) {
                 if (pendingPlacementRequestId == null) {
                     parallelEnabled = !parallelEnabled;
@@ -2126,6 +2124,7 @@ public final class StraightRoadToolController {
     }
 
     private void clearSelection() {
+        structureMenuOpen = false;
         pointerSnap = null;
         segmentDrag = null;
         startTarget = null;

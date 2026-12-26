@@ -207,17 +207,24 @@ public record RoadBuilderToolbarLayout(
     public UiRectangle roadLanePortSnappingButton() { return modeCell(toolModePanel, 3, 1, 4); }
     public UiRectangle roadGuidelineSnappingButton() { return modeCell(toolModePanel, 3, 2, 4); }
     public UiRectangle roadAngleSnappingButton() { return modeCell(toolModePanel, 3, 3, 4); }
-    public UiRectangle structureTypeButton() { return structureButton(0); }
-    public UiRectangle sunkenRoadButton() { return structureButton(1); }
-    public UiRectangle quaySideButton() { return structureButton(2); }
-
-    private UiRectangle structureButton(int index) {
+    public UiRectangle structureTypeButton(boolean quay) {
         UiRectangle row = modeCell(toolModePanel, 4, 0, 1);
+        if (!quay) return row;
         int padding = toolModePanel.width() < 70 ? 2 : PADDING;
-        int width = Math.max(3, toolModePanel.width() - padding * 2 - 2);
-        int start = width * index / 3;
-        return new UiRectangle(toolModePanel.x() + padding + start + index, row.y(),
-                width * (index + 1) / 3 - start, row.height());
+        int width = Math.max(1, (toolModePanel.width() - padding * 2) / 2);
+        return new UiRectangle(toolModePanel.x() + padding, row.y(), width, row.height());
+    }
+
+    public UiRectangle quayButton(boolean left) {
+        UiRectangle selector = structureTypeButton(true);
+        int width = Math.max(1, selector.width() / 2 - 1);
+        return new UiRectangle(selector.right() + 1 + (left ? 0 : width + 1), selector.y(), width, selector.height());
+    }
+
+    public UiRectangle structureOption(boolean quay, int index, int count) {
+        UiRectangle selector = structureTypeButton(quay);
+        int height = Math.max(1, Math.min(15, selector.y() / count));
+        return new UiRectangle(selector.x(), selector.y() - (count - index) * height, selector.width(), height);
     }
     public UiRectangle parallelLowerButton() { return modeCell(toolModePanel, 2, 0, 4); }
     public UiRectangle parallelDisplay() { return modeCell(toolModePanel, 2, 1, 4); }

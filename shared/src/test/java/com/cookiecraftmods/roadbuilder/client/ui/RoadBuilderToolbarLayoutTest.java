@@ -1,6 +1,9 @@
 package com.cookiecraftmods.roadbuilder.client.ui;
 
 import com.cookiecraftmods.roadbuilder.client.tool.RoadBuilderTool;
+import com.cookiecraftmods.roadbuilder.client.tool.RoadTypeChoice;
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings;
+import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings.QuaySide;
 import com.cookiecraftmods.roadbuilder.preset.RoadCategory;
 import org.junit.jupiter.api.Test;
 
@@ -10,18 +13,48 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RoadBuilderToolbarLayoutTest {
     @Test
+    void onlyQuayUsesSideSwitchesAndNoSideMeansAuto() {
+        assertEquals(java.util.List.of(RoadTypeChoice.AUTOMATIC, RoadTypeChoice.BASIC,
+                RoadTypeChoice.TUNNEL, RoadTypeChoice.VIADUCT, RoadTypeChoice.QUAY), RoadTypeChoice.options(false));
+        assertTrue(RoadTypeChoice.options(true).contains(RoadTypeChoice.KEEP));
+        assertEquals(RoadStructureSettings.AUTOMATIC, RoadTypeChoice.QUAY.settings(QuaySide.NONE));
+        for (var sides : QuaySide.values()) {
+            assertEquals(RoadStructureSettings.AUTOMATIC, RoadTypeChoice.AUTOMATIC.settings(sides));
+            assertEquals(RoadStructureSettings.BASIC.withSunkenRoad(true), RoadTypeChoice.BASIC.settings(sides));
+            assertEquals(RoadStructureSettings.Type.TUNNEL, RoadTypeChoice.TUNNEL.settings(sides).type());
+            assertEquals(RoadStructureSettings.Type.VIADUCT, RoadTypeChoice.VIADUCT.settings(sides).type());
+            var quay = RoadTypeChoice.QUAY.settings(sides);
+            assertEquals(sides, quay.quaySide());
+            assertEquals(QuaySide.of(sides.right(), sides.left()), quay.reversed().quaySide());
+            assertEquals(quay, RoadStructureSettings.fromSerializedId(quay.serializedId()));
+        }
+    }
+
+    @Test
     void constructionRowsFollowReferenceOrder() {
         for (int width : new int[]{120, 400, 1920}) {
             var layout = RoadBuilderToolbarLayout.create(width, 240);
             assertTrue(layout.roadToolButton(RoadBuilderTool.REPLACE).bottom() <= layout.elevationDisplay().y());
             assertTrue(layout.elevationDisplay().bottom() <= layout.parallelDisplay().y());
             assertTrue(layout.parallelDisplay().bottom() <= layout.roadNodeSnappingButton().y());
-            assertTrue(layout.roadNodeSnappingButton().bottom() <= layout.sunkenRoadButton().y());
+            assertTrue(layout.roadNodeSnappingButton().bottom() <= layout.structureTypeButton(false).y());
             assertTrue(layout.roadNodeSnappingButton().right() <= layout.roadLanePortSnappingButton().x());
             assertTrue(layout.roadLanePortSnappingButton().right() <= layout.roadGuidelineSnappingButton().x());
             assertTrue(layout.roadGuidelineSnappingButton().right() <= layout.roadAngleSnappingButton().x());
-            assertTrue(layout.sunkenRoadButton().bottom() <= layout.toolModePanel().bottom());
-            assertTrue(layout.owns(layout.sunkenRoadButton().x(), layout.sunkenRoadButton().y()));
+            assertTrue(layout.structureTypeButton(false).bottom() <= layout.toolModePanel().bottom());
+            assertTrue(layout.structureTypeButton(true).right() <= layout.quayButton(true).x());
+            assertTrue(layout.quayButton(true).right() <= layout.quayButton(false).x());
+            assertTrue(layout.quayButton(false).right() <= layout.toolModePanel().right());
+            for (boolean quay : new boolean[]{true, false}) {
+                var previous = layout.structureTypeButton(quay);
+                for (int i = 5; i >= 0; i--) {
+                    var option = layout.structureOption(quay, i, 6);
+                    assertEquals(previous.y(), option.bottom());
+                    assertEquals(previous.x(), option.x());
+                    assertTrue(option.y() >= 0);
+                    previous = option;
+                }
+            }
             assertEquals(layout.panel().y(), layout.toolModePanel().y());
             assertEquals(layout.presetPanel().bottom(), layout.toolModePanel().bottom());
             assertTrue(layout.owns(layout.toolModePanel().x(), layout.toolModePanel().y()));

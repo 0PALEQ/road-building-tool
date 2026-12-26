@@ -14,6 +14,11 @@ public final class RoadGuiDrawing {
     private RoadGuiDrawing() {
     }
 
+    static void drawPopup(GuiGraphics graphics, Runnable draw) {
+        graphics.nextStratum();
+        draw.run();
+    }
+
     static void batchFills(GuiGraphics graphics, Runnable draw) {
         // GUI fills already enqueue render states on this version.
         draw.run();
