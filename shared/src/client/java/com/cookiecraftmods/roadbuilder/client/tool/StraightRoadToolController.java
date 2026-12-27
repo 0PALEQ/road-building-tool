@@ -82,7 +82,8 @@ public final class StraightRoadToolController {
     private boolean snapSettingsChanged;
 
     private ClientPacketListener observedConnection;
-    private RoadBuilderTool activeTool = RoadBuilderTool.STRAIGHT_ROAD;
+    private RoadBuilderTool lastRoadTool = RoadBuilderTool.STRAIGHT_ROAD;
+    private RoadBuilderTool activeTool = lastRoadTool;
     private RoadBuilderToolGroup selectedGroup = RoadBuilderToolGroup.ROADS;
     private RoadCategory roadCategory = RoadCategory.ALL;
     private int presetPage;
@@ -191,7 +192,7 @@ public final class StraightRoadToolController {
 
     public void onModeEntered(Minecraft client) {
         Objects.requireNonNull(client, "client");
-        clearSelection();
+        selectGroup(client, RoadBuilderToolGroup.ROADS);
         cursorResult = CursorTargetResult.failure(CursorTargetProblem.MISS);
         client.options.keyAttack.setDown(false);
         client.options.keyUse.setDown(false);
@@ -792,7 +793,7 @@ public final class StraightRoadToolController {
                 selectedLaneConnectionPoint = null;
                 return true;
             }
-            activateStraightRoad();
+            activateRoadTool(lastRoadTool);
             return true;
         }
         return false;
@@ -1122,7 +1123,7 @@ public final class StraightRoadToolController {
             }
         }
         if (layout.primaryActionButton().contains(guiX, guiY)) {
-            handlePrimaryAction(client);
+            selectGroup(client, selectedGroup);
             return;
         }
         if (layout.owns(guiX, guiY)) {
@@ -1710,13 +1711,13 @@ public final class StraightRoadToolController {
         }
     }
 
-    private void selectGroup(
+    void selectGroup(
             Minecraft client,
             RoadBuilderToolGroup group
     ) {
         selectedGroup = Objects.requireNonNull(group, "group");
         switch (group) {
-            case ROADS -> activateStraightRoad();
+            case ROADS -> activateRoadTool(lastRoadTool);
             case DEMOLITION -> {
                 if (activeTool != RoadBuilderTool.BULLDOZER) {
                     activateBulldozer(client);
@@ -1801,20 +1802,6 @@ public final class StraightRoadToolController {
                         .isEmpty()) {
             RoadBuilderClientNetworking.selectPreset(presets.get(0).id());
             rebuildPreview(client);
-        }
-    }
-
-    private void handlePrimaryAction(Minecraft client) {
-        switch (selectedGroup) {
-            case ROADS -> activateStraightRoad();
-            case DEMOLITION -> {
-                if (activeTool != RoadBuilderTool.BULLDOZER) {
-                    activateBulldozer(client);
-                } else if (removalPhase == RemovalUiPhase.CONFIRM) {
-                    requestRemoval(client, RemovalRequestAction.EXECUTE);
-                }
-            }
-            case LANE_CONNECTORS -> activateLaneConnector();
         }
     }
 
@@ -2422,11 +2409,7 @@ public final class StraightRoadToolController {
         );
     }
 
-    private void activateStraightRoad() {
-        activateRoadTool(RoadBuilderTool.STRAIGHT_ROAD);
-    }
-
-    private void activateCrosswalkTool() {
+    void activateCrosswalkTool() {
         selectedGroup = RoadBuilderToolGroup.ROADS;
         cancelRemovalConfirmation();
         clearSelection();
@@ -2434,7 +2417,7 @@ public final class StraightRoadToolController {
         keyboardFocusedRoadTool = -1;
     }
 
-    private void activateRoadTool(RoadBuilderTool tool) {
+    void activateRoadTool(RoadBuilderTool tool) {
         if (tool != RoadBuilderTool.STRAIGHT_ROAD
                 && tool != RoadBuilderTool.SIMPLE_CURVE
                 && tool != RoadBuilderTool.COMPLEX_CURVE
@@ -2449,6 +2432,7 @@ public final class StraightRoadToolController {
         selectedGroup = RoadBuilderToolGroup.ROADS;
         cancelRemovalConfirmation();
         clearSelection();
+        lastRoadTool = tool;
         activeTool = tool;
         keyboardFocusedRoadTool = roadTools().indexOf(tool);
         if (tool != RoadBuilderTool.REPLACE) {
