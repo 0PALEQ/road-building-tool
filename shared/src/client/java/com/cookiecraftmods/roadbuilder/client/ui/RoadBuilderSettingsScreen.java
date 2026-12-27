@@ -7,6 +7,8 @@ import com.cookiecraftmods.roadbuilder.client.tool.RoadSnapPriority;
 import com.cookiecraftmods.roadbuilder.client.tool.RoadSnapSettings;
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
 import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
+import com.cookiecraftmods.roadbuilder.preset.RoadMaterialPalette;
+import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
@@ -54,6 +56,9 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
     private boolean gridEnabled;
     private boolean tangentEnabled;
     private boolean streetLamps;
+    private RoadMaterialPalette defaultRoadMaterials;
+    private boolean forceDefaultMaterials;
+    private boolean editingMaterials;
     private RoadSnapPriority priority;
     private UiRectangle panel;
     private UiRectangle body;
@@ -133,10 +138,21 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
             addToggle("invert_movement", () -> invertMovement, value -> invertMovement = value);
             addToggle("invert_horizontal_drag", () -> invertHorizontalDrag, value -> invertHorizontalDrag = value);
             addToggle("invert_vertical_drag", () -> invertVerticalDrag, value -> invertVerticalDrag = value);
+        } else if (editingMaterials) {
+            addButton(row("default_road_materials"), CommonComponents.GUI_BACK,
+                    RoadTextButton.Style.NORMAL, () -> editMaterials(false));
+            for (RoadSurfaceRole role : RoadSurfaceRole.values()) {
+                addMaterial(role);
+            }
         } else if (section == Section.CONSTRUCTION) {
             addToggle("street_lamps", () -> streetLamps, value -> streetLamps = value);
             addDistance(Distance.LAMP_SPACING);
             addDistance(Distance.TREE_SPACING);
+            addButton(row("default_road_materials"), text("edit_materials"),
+                    RoadTextButton.Style.NORMAL, () -> editMaterials(true))
+                    .setTooltip(Tooltip.create(text("default_road_materials_hint")));
+            addToggle("force_default_materials", () -> forceDefaultMaterials, value -> forceDefaultMaterials = value)
+                    .setTooltip(Tooltip.create(text("force_default_materials_hint")));
         } else {
             addDistance(Distance.SNAP_RANGE);
             addDistance(Distance.LANE_PORT_SNAP_RANGE);
@@ -155,7 +171,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
         defaultsButton = addButton(new UiRectangle(left, buttonY, buttonWidth, 20),
                 text("defaults"), RoadTextButton.Style.NORMAL, this::restoreDefaults);
         addButton(new UiRectangle(right - 2 * buttonWidth - GAP, buttonY, buttonWidth, 20),
-                CommonComponents.GUI_CANCEL, RoadTextButton.Style.NORMAL, this::onClose);
+                CommonComponents.GUI_CANCEL, RoadTextButton.Style.NORMAL, super::onClose);
         saveButton = addButton(new UiRectangle(right - buttonWidth, buttonY, buttonWidth, 20),
                 text("save"), RoadTextButton.Style.PRIMARY, this::save);
         refreshButtons();
@@ -188,6 +204,9 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
     }
 
     private void selectSection(Section target) {
+        if (editingMaterials) {
+            editMaterials(false);
+        }
         if (section == target) {
             if (target == Section.SERVER && showPackImport) {
                 closePackImport();
@@ -215,25 +234,72 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
 
     @Override
     public void onClose() {
-        if (section == Section.SERVER && showPackImport) {
+        if (editingMaterials) {
+            editMaterials(false);
+        } else if (section == Section.SERVER && showPackImport) {
             closePackImport();
         } else {
             super.onClose();
         }
     }
 
+    private void editMaterials(boolean editing) {
+        editingMaterials = editing;
+        rebuildPending = true;
+    }
+
+    private void addMaterial(RoadSurfaceRole role) {
+        UiRectangle bounds = row("material." + role.serializedName());
+        List<ResourceLocation> blocks = defaultRoadMaterials.blockSetFor(role);
+        int step = bounds.height() + 2;
+        RoadPresetBlockField field = addRenderableWidget(new RoadPresetBlockField(
+                new UiRectangle(bounds.x(), bounds.y(), Math.max(1, bounds.width() - 2 * step), bounds.height()),
+                this, blocks.get(0), blocks.size(), block -> {
+                    List<ResourceLocation> changed = new ArrayList<>(blocks);
+                    changed.set(0, block);
+                    updateMaterial(role, changed);
+                }));
+        field.setTooltip(Tooltip.create(Component.literal(String.join("\n",
+                blocks.stream().map(ResourceLocation::toString).toList()))));
+        RoadTextButton remove = addButton(new UiRectangle(bounds.right() - 2 * step + 2, bounds.y(),
+                        bounds.height(), bounds.height()), Component.literal("−"), RoadTextButton.Style.NORMAL,
+                () -> updateMaterial(role, blocks.subList(0, blocks.size() - 1)));
+        remove.active = blocks.size() > 1;
+        if (remove.active) {
+            remove.setTooltip(Tooltip.create(text("remove_variation", blocks.get(blocks.size() - 1).toString())));
+        }
+        RoadTextButton add = addButton(new UiRectangle(bounds.right() - step + 2, bounds.y(),
+                        bounds.height(), bounds.height()), Component.literal("+"), RoadTextButton.Style.NORMAL,
+                () -> RoadPresetBlockSelectorScreen.open(this, blocks.get(0), block -> {
+                    List<ResourceLocation> changed = new ArrayList<>(blocks);
+                    changed.add(block);
+                    updateMaterial(role, changed);
+                }));
+        add.active = blocks.size() < RoadMaterialPalette.MAX_BLOCKS;
+        add.setTooltip(Tooltip.create(text("add_variation")));
+    }
+
+    private void updateMaterial(RoadSurfaceRole role, List<ResourceLocation> blocks) {
+        defaultRoadMaterials = defaultRoadMaterials.withBlockSet(role, blocks);
+        draftChanged();
+        rebuildPending = true;
+    }
+
     private UiRectangle row(String key) {
         int rowCount = switch (section) {
-            case CAMERA, CONSTRUCTION -> 3;
+            case CAMERA -> 3;
+            case CONSTRUCTION -> editingMaterials ? 1 + RoadSurfaceRole.values().length : 5;
             case SNAPPING -> 7;
             case SERVER -> 1;
         };
-        int rowStep = Math.min(32, Math.max(1, (body.height() - PADDING) / rowCount));
+        int rowPadding = editingMaterials ? GAP : PADDING;
+        int rowStep = Math.min(32, Math.max(1, (body.height() - rowPadding) / rowCount));
         int rowHeight = Math.max(1, Math.min(20, rowStep - 2));
         int rowY = body.y() + (body.height() - rowCount * rowStep) / 2
                 + rows.size() * rowStep + (rowStep - rowHeight) / 2;
         int right = body.right() - PADDING;
-        int controlWidth = Math.max(1, Math.min(146, (body.width() - PADDING * 2) * 2 / 5));
+        int controlWidth = editingMaterials && !rows.isEmpty() ? Math.max(1, (body.width() - PADDING * 2) * 3 / 5)
+                : Math.max(1, Math.min(146, (body.width() - PADDING * 2) * 2 / 5));
         UiRectangle control = new UiRectangle(right - controlWidth, rowY, controlWidth, rowHeight);
         int labelWidth = Math.max(1, control.x() - body.x() - PADDING - GAP);
         var label = font.split(text(key), labelWidth);
@@ -242,7 +308,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
         return control;
     }
 
-    private void addToggle(String key, BooleanSupplier enabled, Consumer<Boolean> update) {
+    private RoadTextButton addToggle(String key, BooleanSupplier enabled, Consumer<Boolean> update) {
         RoadTextButton toggle = addRenderableWidget(new RoadTextButton(
                 row(key), toggleLabel(enabled.getAsBoolean()), RoadTextButton.Style.NORMAL, button -> {
                     boolean next = !enabled.getAsBoolean();
@@ -251,6 +317,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
                     draftChanged();
                 }));
         toggle.setTooltip(Tooltip.create(text(key)));
+        return toggle;
     }
 
     private static Component toggleLabel(boolean enabled) {
@@ -296,6 +363,8 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
         gridEnabled = preferences.snapGridEnabled();
         tangentEnabled = preferences.snapTangentEnabled();
         streetLamps = preferences.streetLamps();
+        defaultRoadMaterials = preferences.defaultRoadMaterials();
+        forceDefaultMaterials = preferences.forceDefaultMaterials();
         priority = preferences.snapPriority();
         distances.put(Distance.SNAP_RANGE, formatDistance(preferences.snapRange()));
         distances.put(Distance.LANE_PORT_SNAP_RANGE, formatDistance(preferences.lanePortSnapRange()));
@@ -338,7 +407,8 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
                 RoadBuilderClientPreferences.CURRENT_SCHEMA_VERSION,
                 invertMovement, invertHorizontalDrag, invertVerticalDrag,
                 snapRange, gridSpacing, priority, gridEnabled, tangentEnabled, guidelineRange, streetLamps,
-                new RoadDecorationSpacing((int) lampSpacing, (int) treeSpacing), lanePortSnapRange);
+                new RoadDecorationSpacing((int) lampSpacing, (int) treeSpacing), lanePortSnapRange,
+                defaultRoadMaterials, forceDefaultMaterials);
     }
 
     private void draftChanged() {
@@ -372,7 +442,7 @@ public final class RoadBuilderSettingsScreen extends RoadBuilderScreen {
             return;
         }
         applyPreferences.accept(draft);
-        onClose();
+        super.onClose();
     }
 
     @Override

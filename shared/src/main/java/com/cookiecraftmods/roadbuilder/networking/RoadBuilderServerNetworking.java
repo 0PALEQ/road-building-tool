@@ -132,6 +132,11 @@ public final class RoadBuilderServerNetworking {
                 (packet, player) -> receiveClientRoadIntent(packet, player))) {
             throw new IllegalStateException("client road intent receiver is already registered");
         }
+        if (!RoadServerTransport.registerGlobalReceiver(RoadMaterialIntentC2SPacket.TYPE,
+                (packet, player) -> receivePresetIntent(packet.intent(), player,
+                        RoadPresetResources.repository().withForcedMaterials(packet.materials())))) {
+            throw new IllegalStateException("road material intent receiver is already registered");
+        }
         boolean registered = RoadServerTransport.registerGlobalReceiver(
                 StraightRoadIntentC2SPacket.TYPE,
                 (packet, player) -> receiveStraightRoadIntent(packet, player)
@@ -302,16 +307,20 @@ public final class RoadBuilderServerNetworking {
             if (!id.equals(packet.presetId()) || !RoadPresetReloadListener.validateSurfaceBlock(id, packet.preset())) return Optional.empty();
             return Optional.of(packet.preset());
         };
-        if (packet.intent() instanceof StraightRoadIntentC2SPacket intent) {
+        receivePresetIntent(packet.intent(), player, lookup);
+    }
+
+    private static void receivePresetIntent(RoadPacket packet, ServerPlayer player, RoadPresetLookup lookup) {
+        if (packet instanceof StraightRoadIntentC2SPacket intent) {
             receiveStraightRoadIntent(intent, player, new StraightRoadPlacementEndpoint(
                     new StraightRoadPlanningService(lookup, new StraightRoadPlanner()),
                     CONSTRUCTION_AUTHORIZER, SERVER_POLICY.constructionLimits(), new BlockPlanCommitter()));
-        } else if (packet.intent() instanceof RoadPathIntentC2SPacket intent) {
+        } else if (packet instanceof RoadPathIntentC2SPacket intent) {
             receiveRoadPathIntent(intent, player, new RoadPathPlacementEndpoint(
                     new RoadPathPlanningService(lookup, new RoadPathPlanner()),
                     CONSTRUCTION_AUTHORIZER, SERVER_POLICY.constructionLimits(), new BlockPlanCommitter(),
                     SERVER_POLICY.trafficHandedness()));
-        } else if (packet.intent() instanceof SegmentReplaceIntentC2SPacket intent) {
+        } else if (packet instanceof SegmentReplaceIntentC2SPacket intent) {
             receiveSegmentReplaceIntent(intent, player, new SegmentReplacementEndpoint(
                     lookup, CONSTRUCTION_AUTHORIZER, SERVER_POLICY.constructionLimits(), new BlockPlanCommitter()));
         }

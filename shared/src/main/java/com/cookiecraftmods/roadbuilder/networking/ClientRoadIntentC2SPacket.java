@@ -35,20 +35,10 @@ public record ClientRoadIntentC2SPacket(RoadPacket intent, RoadPreset preset) im
 
     private static ClientRoadIntentC2SPacket decode(FriendlyByteBuf buffer) {
         PacketValidation.requirePayloadSize(buffer, MAX_PAYLOAD_BYTES, "client road intent");
-        int kind = buffer.readUnsignedByte();
-        byte[] bytes = buffer.readByteArray(2048);
-        FriendlyByteBuf nested = new FriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(bytes));
-        try {
-            RoadPacket intent = switch (kind) {
-                case 0 -> new StraightRoadIntentC2SPacket(nested);
-                case 1 -> new RoadPathIntentC2SPacket(nested);
-                case 2 -> new SegmentReplaceIntentC2SPacket(nested);
-                default -> throw new IllegalArgumentException("unknown client road intent");
-            };
-            RoadPreset preset = RoadPresetPacketCodecs.readPreset(buffer);
-            PacketValidation.requireFullyRead(buffer, "client road intent");
-            return new ClientRoadIntentC2SPacket(intent, preset);
-        } finally { nested.release(); }
+        RoadPacket intent = RoadPresetPacketCodecs.readIntent(buffer);
+        RoadPreset preset = RoadPresetPacketCodecs.readPreset(buffer);
+        PacketValidation.requireFullyRead(buffer, "client road intent");
+        return new ClientRoadIntentC2SPacket(intent, preset);
     }
 
     public ResourceLocation presetId() {
@@ -64,14 +54,7 @@ public record ClientRoadIntentC2SPacket(RoadPacket intent, RoadPreset preset) im
     }
 
     @Override public void write(FriendlyByteBuf buffer) {
-        buffer.writeByte(intent instanceof StraightRoadIntentC2SPacket ? 0 : intent instanceof RoadPathIntentC2SPacket ? 1 : 2);
-        FriendlyByteBuf nested = new FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
-        try {
-            intent.write(nested);
-            byte[] bytes = new byte[nested.readableBytes()];
-            nested.readBytes(bytes);
-            buffer.writeByteArray(bytes);
-        } finally { nested.release(); }
+        RoadPresetPacketCodecs.writeIntent(buffer, intent);
         RoadPresetPacketCodecs.writePreset(buffer, preset);
     }
 

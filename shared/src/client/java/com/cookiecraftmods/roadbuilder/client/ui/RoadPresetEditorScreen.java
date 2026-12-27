@@ -920,12 +920,8 @@ public final class RoadPresetEditorScreen extends RoadBuilderScreen {
 
     private void startNewDraft(ResourceLocation id) {
         editingId = id;
-        draft = new RoadPresetEditorDraft(RoadPresetTemplates.blank());
-        draft.setIntersectionStyle(new RoadIntersectionStyle(
-                draft.materialPalette().pavementBlock(),
-                Optional.of(draft.materialPalette().markingBlock()),
-                Optional.empty(),
-                Optional.empty(), true, IntersectionControl.FREE, Optional.of(false), Optional.of(false)));
+        draft = new RoadPresetEditorDraft(RoadPresetTemplates.blank()
+                .withForcedMaterials(gateway.defaultRoadMaterials()));
         source = draft.build(1);
         expectedRevision = 0;
         editable = true;

@@ -1,10 +1,12 @@
 package com.cookiecraftmods.roadbuilder.client.ui;
 
+import com.cookiecraftmods.roadbuilder.client.RoadBuilderClient;
 import com.cookiecraftmods.roadbuilder.client.networking.RoadBuilderClientNetworking;
 import com.cookiecraftmods.roadbuilder.networking.PresetContentS2CPacket;
 import com.cookiecraftmods.roadbuilder.networking.PresetDeleteIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.PresetSaveIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.PresetSaveResultS2CPacket;
+import com.cookiecraftmods.roadbuilder.preset.RoadMaterialPalette;
 import com.cookiecraftmods.roadbuilder.preset.RoadPresetCatalog;
 import net.minecraft.resources.ResourceLocation;
 
@@ -12,6 +14,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 interface RoadPresetEditorGateway {
+    RoadMaterialPalette defaultRoadMaterials();
+
     RoadPresetCatalog catalog();
 
     boolean selectPreset(ResourceLocation id);
@@ -34,6 +38,11 @@ interface RoadPresetEditorGateway {
 
     enum Production implements RoadPresetEditorGateway {
         INSTANCE;
+
+        @Override
+        public RoadMaterialPalette defaultRoadMaterials() {
+            return RoadBuilderClient.preferences().defaultRoadMaterials();
+        }
 
         @Override
         public RoadPresetCatalog catalog() {

@@ -88,6 +88,10 @@ public final class RoadBuilderClient implements ClientModInitializer {
         }));
     }
 
+    public static RoadBuilderClientPreferences preferences() {
+        return preferences;
+    }
+
     public static RoadBuilderModeController modeController() {
         return MODE_CONTROLLER;
     }

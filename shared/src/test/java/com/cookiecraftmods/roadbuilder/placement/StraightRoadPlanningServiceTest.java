@@ -7,6 +7,8 @@ import com.cookiecraftmods.roadbuilder.preset.LaneComponent;
 import com.cookiecraftmods.roadbuilder.preset.LaneTravelDirection;
 import com.cookiecraftmods.roadbuilder.preset.LaneType;
 import com.cookiecraftmods.roadbuilder.preset.RoadPreset;
+import com.cookiecraftmods.roadbuilder.preset.RoadMaterialPalette;
+import com.cookiecraftmods.roadbuilder.preset.RoadPresetRepository;
 import com.cookiecraftmods.roadbuilder.preset.RoadMarkingPattern;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceBand;
 import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
@@ -46,6 +48,23 @@ class StraightRoadPlanningServiceTest {
         BlockPlacementPlan plan = assertInstanceOf(BlockPlanResult.Success.class, result).plan();
         assertEquals(Level.OVERWORLD, plan.dimension());
         assertEquals(5, plan.affectedBlockCount());
+    }
+
+    @Test
+    void personalMaterialsApplyOnlyToThisPlanAndKeepServerValidation() {
+        var catalog = new RoadPresetRepository();
+        catalog.upsertServerAuthored(PRESET_ID, PRESET);
+        var materials = RoadMaterialPalette.defaults(MinecraftIds.id("minecraft", "bricks"));
+        var service = new StraightRoadPlanningService(catalog.withForcedMaterials(materials), new StraightRoadPlanner());
+
+        var result = service.plan(intent(PRESET_ID, 3), ConstructionLimits.defaults());
+        var plan = assertInstanceOf(BlockPlanResult.Success.class, result).plan();
+        assertEquals(5, plan.blocks().stream().filter(block -> block.targetState().is(Blocks.BRICKS)).count());
+        assertEquals(PRESET, catalog.find(PRESET_ID).orElseThrow());
+        assertFailure(service.plan(intent(PRESET_ID, 2), ConstructionLimits.defaults()),
+                BlockPlanFailureCode.PRESET_REVISION_MISMATCH);
+        var air = materials.withBlock(RoadSurfaceRole.PAVEMENT, MinecraftIds.id("minecraft", "air"));
+        assertEquals(Optional.empty(), catalog.withForcedMaterials(air).find(PRESET_ID));
     }
 
     @Test

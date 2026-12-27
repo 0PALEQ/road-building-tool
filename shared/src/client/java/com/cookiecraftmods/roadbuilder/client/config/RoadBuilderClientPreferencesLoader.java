@@ -4,7 +4,9 @@ import com.cookiecraftmods.roadbuilder.RoadBuilder;
 import com.cookiecraftmods.roadbuilder.client.tool.RoadSnapPriority;
 import com.cookiecraftmods.roadbuilder.config.JsonConfigIO;
 import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
+import com.cookiecraftmods.roadbuilder.preset.RoadMaterialPalette;
 import com.google.gson.JsonObject;
+import com.mojang.serialization.JsonOps;
 import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
@@ -35,6 +37,7 @@ public final class RoadBuilderClientPreferencesLoader {
     private static final Set<String> V4_KEYS = withKey(V3_KEYS, "street_lamps");
     private static final Set<String> V5_KEYS = withKey(withKey(V4_KEYS, "lamp_spacing"), "tree_spacing");
     private static final Set<String> V6_KEYS = withKey(V5_KEYS, "lane_port_snap_range");
+    private static final Set<String> V7_KEYS = withKey(withKey(V6_KEYS, "default_road_materials"), "force_default_materials");
 
     private static Set<String> withKey(Set<String> keys, String key) {
         var extended = new java.util.HashSet<>(keys);
@@ -102,6 +105,7 @@ public final class RoadBuilderClientPreferencesLoader {
             case 4 -> V4_KEYS;
             case 5 -> V5_KEYS;
             case 6 -> V6_KEYS;
+            case 7 -> V7_KEYS;
             default -> throw new IllegalArgumentException("Unsupported client preference schema version " + schemaVersion);
         });
         return new RoadBuilderClientPreferences(
@@ -120,7 +124,11 @@ public final class RoadBuilderClientPreferencesLoader {
                 schemaVersion < 4 || bool(root, "street_lamps"),
                 schemaVersion < 5 ? RoadDecorationSpacing.DEFAULTS
                         : new RoadDecorationSpacing(integer(root, "lamp_spacing"), integer(root, "tree_spacing")),
-                number(root, schemaVersion < 6 ? "snap_range" : "lane_port_snap_range")
+                number(root, schemaVersion < 6 ? "snap_range" : "lane_port_snap_range"),
+                schemaVersion < 7 ? RoadBuilderClientPreferences.DEFAULTS.defaultRoadMaterials()
+                        : RoadMaterialPalette.CODEC.parse(JsonOps.INSTANCE, root.get("default_road_materials"))
+                                .result().orElseThrow(() -> new IllegalArgumentException("Invalid road materials")),
+                schemaVersion >= 7 && bool(root, "force_default_materials")
         );
     }
 
@@ -159,6 +167,10 @@ public final class RoadBuilderClientPreferencesLoader {
         root.addProperty("street_lamps", preferences.streetLamps());
         root.addProperty("lamp_spacing", preferences.decorationSpacing().lamps());
         root.addProperty("tree_spacing", preferences.decorationSpacing().trees());
+        root.add("default_road_materials", RoadMaterialPalette.CODEC
+                .encodeStart(JsonOps.INSTANCE, preferences.defaultRoadMaterials())
+                .result().orElseThrow(() -> new IOException("Cannot encode default road materials")));
+        root.addProperty("force_default_materials", preferences.forceDefaultMaterials());
 
         JsonConfigIO.writeAtomic(path, FILE_NAME, root);
     }

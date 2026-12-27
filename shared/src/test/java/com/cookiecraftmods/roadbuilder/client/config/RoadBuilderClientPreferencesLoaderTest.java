@@ -2,11 +2,15 @@ package com.cookiecraftmods.roadbuilder.client.config;
 
 import com.cookiecraftmods.roadbuilder.client.tool.RoadSnapPriority;
 import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
+import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
+import com.cookiecraftmods.roadbuilder.preset.RoadPresetTemplates;
+import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -20,14 +24,38 @@ class RoadBuilderClientPreferencesLoaderTest {
     void savedPreferencesReplaceExistingFileAndRoundTrip() throws Exception {
         Path path = temporaryDirectory.resolve("client.json");
         RoadBuilderClientPreferencesLoader.load(path);
+        var materials = RoadBuilderClientPreferences.DEFAULTS.defaultRoadMaterials()
+                .withBlockSet(RoadSurfaceRole.RAILING, List.of(MinecraftIds.id("minecraft", "stone"),
+                        MinecraftIds.id("minecraft", "andesite")));
         var edited = new RoadBuilderClientPreferences(
                 RoadBuilderClientPreferences.CURRENT_SCHEMA_VERSION,
                 false, true, false, 4.5, 2.0,
-                RoadSnapPriority.GRID_TANGENT_ANGLE, false, false, 320.0, false, new RoadDecorationSpacing(11, 24), 1.25);
+                RoadSnapPriority.GRID_TANGENT_ANGLE, false, false, 320.0, false,
+                new RoadDecorationSpacing(11, 24), 1.25, materials, true);
 
         RoadBuilderClientPreferencesLoader.save(path, edited);
 
         assertEquals(edited, RoadBuilderClientPreferencesLoader.load(path));
+        assertEquals(materials, edited.constructionPreset(RoadPresetTemplates.blank()).materialPalette());
+    }
+
+    @Test
+    void versionSixRetainsIndependentLaneSnappingAndLeavesOverridesOff() throws Exception {
+        Path path = temporaryDirectory.resolve("client.json");
+        RoadBuilderClientPreferencesLoader.load(path);
+        var json = com.cookiecraftmods.roadbuilder.config.JsonConfigIO.readObject(path);
+        json.addProperty("schema_version", 6);
+        json.addProperty("lane_port_snap_range", 1.25);
+        json.remove("default_road_materials");
+        json.remove("force_default_materials");
+        Files.writeString(path, json.toString());
+
+        var migrated = RoadBuilderClientPreferencesLoader.load(path);
+        assertEquals(1.25, migrated.lanePortSnapRange());
+        assertFalse(migrated.forceDefaultMaterials());
+        var original = RoadPresetTemplates.blank();
+        assertEquals(original, migrated.constructionPreset(original));
+        assertEquals(migrated, RoadBuilderClientPreferencesLoader.load(path));
     }
 
     @Test
@@ -75,7 +103,9 @@ class RoadBuilderClientPreferencesLoaderTest {
         assertFalse(preferences.snapTangentEnabled());
         assertEquals(150.0, preferences.guidelineRange());
         String upgraded = Files.readString(path);
-        assertTrue(upgraded.contains("\"schema_version\": 6"));
+        assertTrue(upgraded.contains("\"schema_version\": 7"));
+        assertFalse(preferences.forceDefaultMaterials());
+        assertEquals(RoadPresetTemplates.blank().materialPalette(), preferences.defaultRoadMaterials());
         assertTrue(upgraded.contains("\"guideline_range\": 150.0"));
         assertTrue(preferences.streetLamps());
         assertEquals(RoadDecorationSpacing.DEFAULTS, preferences.decorationSpacing());

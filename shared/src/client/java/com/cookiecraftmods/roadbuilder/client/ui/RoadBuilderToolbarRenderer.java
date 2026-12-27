@@ -1,5 +1,6 @@
 package com.cookiecraftmods.roadbuilder.client.ui;
 
+import com.cookiecraftmods.roadbuilder.client.RoadBuilderClient;
 import com.cookiecraftmods.roadbuilder.client.tool.RoadTypeChoice;
 import com.cookiecraftmods.roadbuilder.network.RoadStructureSettings.QuaySide;
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
@@ -398,7 +399,7 @@ public final class RoadBuilderToolbarRenderer {
                     RoadPresetThumbnailRenderer.render(
                             graphics,
                             preview,
-                            preset
+                            RoadBuilderClient.preferences().constructionPreset(preset)
                     );
                 }
             }

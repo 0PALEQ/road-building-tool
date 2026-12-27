@@ -1,5 +1,7 @@
 package com.cookiecraftmods.roadbuilder.client.networking;
 
+import com.cookiecraftmods.roadbuilder.client.RoadBuilderClient;
+import com.cookiecraftmods.roadbuilder.networking.RoadMaterialIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.RoadPacket;
 import com.cookiecraftmods.roadbuilder.networking.ClearanceDecisionC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.ClearancePromptS2CPacket;
@@ -275,16 +277,18 @@ public final class RoadBuilderClientNetworking {
             ResourceLocation presetId
     ) {
         RoadPreset local = ClientRoadPacks.presets().get(presetId);
-        if (local == null) {
-            RoadClientTransport.send(packet);
-            return true;
-        }
-        if (!RoadClientTransport.canSend(ClientRoadIntentC2SPacket.TYPE)) {
-            return false;
-        }
-        final ClientRoadIntentC2SPacket request;
+        var preferences = RoadBuilderClient.preferences();
+        final RoadPacket request;
         try {
-            request = new ClientRoadIntentC2SPacket(packet, local);
+            if (local != null) {
+                if (!RoadClientTransport.canSend(ClientRoadIntentC2SPacket.TYPE)) return false;
+                request = new ClientRoadIntentC2SPacket(packet, preferences.constructionPreset(local));
+            } else if (preferences.forceDefaultMaterials()) {
+                if (!RoadClientTransport.canSend(RoadMaterialIntentC2SPacket.TYPE)) return false;
+                request = new RoadMaterialIntentC2SPacket(packet, preferences.defaultRoadMaterials());
+            } else {
+                request = packet;
+            }
         } catch (IllegalArgumentException exception) {
             return false;
         }

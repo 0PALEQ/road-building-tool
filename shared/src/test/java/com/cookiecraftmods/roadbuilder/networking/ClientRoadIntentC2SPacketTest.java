@@ -5,6 +5,7 @@ import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
 import com.cookiecraftmods.roadbuilder.geometry.RoadPoint;
 import com.cookiecraftmods.roadbuilder.preset.RoadPreset;
 import com.cookiecraftmods.roadbuilder.preset.RoadPresetTemplates;
+import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
 import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
@@ -39,7 +40,36 @@ class ClientRoadIntentC2SPacketTest {
                 assertEquals(PRESET, decoded.presetId());
                 assertEquals(0, buffer.readableBytes());
             } finally { buffer.release(); }
+            var materials = preset.materialPalette().withBlockSet(RoadSurfaceRole.MARKING, List.of(
+                    MinecraftIds.id("minecraft", "yellow_concrete"), MinecraftIds.id("minecraft", "gold_block")))
+                    .withBlock(RoadSurfaceRole.RAILING, MinecraftIds.id("minecraft", "stone"));
+            var override = new RoadMaterialIntentC2SPacket(intent, materials);
+            var materialBuffer = PacketByteBufs.create();
+            try {
+                override.write(materialBuffer);
+                assertEquals(override, RoadMaterialIntentC2SPacket.TYPE.read(materialBuffer));
+                assertEquals(0, materialBuffer.readableBytes());
+            } finally { materialBuffer.release(); }
         }
+    }
+
+    @Test
+    void rejectsInvalidMaterialCountsAndTrailingData() {
+        var intent = StraightRoadIntentC2SPacket.current(UUID.randomUUID(), DIMENSION, PRESET,
+                1, 0, 64, 0, 20, 64, 0);
+        var buffer = PacketByteBufs.create();
+        try {
+            for (int count : List.of(0, 17)) {
+                buffer.clear();
+                RoadPresetPacketCodecs.writeIntent(buffer, intent);
+                buffer.writeByte(count);
+                assertThrows(IllegalArgumentException.class, () -> RoadMaterialIntentC2SPacket.read(buffer));
+            }
+            buffer.clear();
+            new RoadMaterialIntentC2SPacket(intent, RoadPresetTemplates.blank().materialPalette()).write(buffer);
+            buffer.writeByte(0);
+            assertThrows(IllegalArgumentException.class, () -> RoadMaterialIntentC2SPacket.read(buffer));
+        } finally { buffer.release(); }
     }
 
     @Test

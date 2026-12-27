@@ -184,7 +184,21 @@ public record RoadPreset(
         validateLaneLayout(surfaceWidth, lanes);
     }
 
-        public List<LaneComponent> lanes(TrafficHandedness handedness) {
+    public RoadPreset withForcedMaterials(RoadMaterialPalette materials) {
+        List<RoadSurfaceBand> bands = surfaceBands.stream()
+                .map(band -> new RoadSurfaceBand(band.role(), band.width(), materials.blockFor(band.role()),
+                        band.pattern(), materials.blockSetFor(band.role()), List.of(), band.medianTrees()))
+                .toList();
+        RoadIntersectionStyle junction = new RoadIntersectionStyle(
+                materials.pavementBlock(), Optional.of(materials.markingBlock()), Optional.empty(),
+                intersectionStyle.stopLineBlock().map(ignored -> materials.markingBlock()),
+                intersectionStyle.defaultCrosswalks(), intersectionStyle.defaultControl(),
+                Optional.of(false), Optional.of(false));
+        return new RoadPreset(schemaVersion, revision, surfaceWidth, materials.pavementBlock(),
+                lanes, bands, display, classification, junction, materials);
+    }
+
+    public List<LaneComponent> lanes(TrafficHandedness handedness) {
         Objects.requireNonNull(handedness, "handedness");
         if (handedness == TrafficHandedness.RHT) {
             return lanes;

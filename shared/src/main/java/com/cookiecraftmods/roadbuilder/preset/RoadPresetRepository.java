@@ -43,6 +43,12 @@ public final class RoadPresetRepository implements RoadPresetLookup {
         return find(id).filter(preset -> preset.revision() == revision);
     }
 
+    public RoadPresetLookup withForcedMaterials(RoadMaterialPalette materials) {
+        return id -> find(id)
+                .map(preset -> preset.withForcedMaterials(materials))
+                .filter(preset -> RoadPresetReloadListener.validateSurfaceBlock(id, preset));
+    }
+
     public Map<ResourceLocation, RoadPreset> snapshot() {
         TreeMap<ResourceLocation, RoadPreset> merged = new TreeMap<>(
                 resources.get()

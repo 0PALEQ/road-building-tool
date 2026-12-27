@@ -137,7 +137,9 @@ final class RoadPresetBlockField extends RoadButton {
 
         var font = Minecraft.getInstance().font;
         int textX = left + 25;
-        int arrowSpace = 14;
+        String variations = blockCount > 1 ? "+" + (blockCount - 1) : "";
+        int variationWidth = blockCount > 1 ? font.width(variations) + 3 : 0;
+        int arrowSpace = 14 + variationWidth;
         int availableWidth = Math.max(
                 1,
                 right - textX - arrowSpace
@@ -181,16 +183,16 @@ final class RoadPresetBlockField extends RoadButton {
         graphics.drawCenteredString(
                 font,
                 ">",
-                right - (blockCount > 1 ? 15 : 7),
+                right - variationWidth - 7,
                 top + Math.max(1, (getHeight() - 8) / 2),
                 active ? TEXT_PRIMARY : TEXT_SECONDARY
         );
         if (blockCount > 1) {
             graphics.drawString(
                     font,
-                    "+" + (blockCount - 1),
-                    right - 12,
-                    top + 2,
+                    variations,
+                    right - variationWidth,
+                    top + Math.max(1, (getHeight() - 8) / 2),
                     active ? HIGHLIGHT : TEXT_SECONDARY,
                     false
             );

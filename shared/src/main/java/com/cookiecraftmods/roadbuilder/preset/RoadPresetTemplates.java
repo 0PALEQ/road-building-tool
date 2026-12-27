@@ -1,7 +1,5 @@
 package com.cookiecraftmods.roadbuilder.preset;
 
-import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
-
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.List;
@@ -11,11 +9,8 @@ public final class RoadPresetTemplates {
     }
 
     public static RoadPreset blank() {
-        ResourceLocation pavement = MinecraftIds.id(
-                "minecraft",
-                "gray_concrete"
-        );
-        RoadMaterialPalette materials = RoadMaterialPalette.defaults(pavement);
+        RoadMaterialPalette materials = RoadMaterialPalette.DEFAULTS;
+        ResourceLocation pavement = materials.pavementBlock();
         return new RoadPreset(
                 RoadPreset.CURRENT_SCHEMA_VERSION,
                 1,

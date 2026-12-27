@@ -987,7 +987,7 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, timeoutTicks = 100)
     public void connectingRoadRemovesTheWholeObstructingStreetLamp(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
-        BlockPos start = helper.absolutePos(new BlockPos(4, 30, 4));
+        BlockPos start = helper.absolutePos(new BlockPos(6000, 30, 6000));
         BlockPos fork = start.offset(15, 0, 0);
         ResourceLocation preset = MinecraftIds.id("roadbuilder", "two_way");
         int revision = testPresetRevision(preset);
@@ -1282,15 +1282,15 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
             GameTestHelper helper
     ) {
         ServerLevel level = helper.getLevel();
-        BlockPos start = helper.absolutePos(new BlockPos(2, 2, 2));
+        BlockPos start = helper.absolutePos(new BlockPos(0, 1, 0));
         ResourceLocation presetId = MinecraftIds.id("roadbuilder", "two_way");
         ConstructionLimits limits = ConstructionLimits.defaults();
         List<PlannedBlock> blocks = new ArrayList<>();
-        BlockPos plantLower = start.offset(9, 0, 0);
+        BlockPos plantLower = start.offset(7, 0, 3);
         BlockPos plantUpper = plantLower.above();
-        for (int y = 0; y < 5; y++) {
-            for (int x = 0; x < 8; x++) {
-                for (int z = 0; z < 8; z++) {
+        for (int y = 0; y < 6; y++) {
+            for (int x = 0; x < 7; x++) {
+                for (int z = 0; z < 7; z++) {
                     blocks.add(new PlannedBlock(
                             start.offset(x, y, z),
                             Blocks.GRAY_CONCRETE.defaultBlockState()
@@ -1372,6 +1372,10 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
                 PlacementCommitResult.Success.class,
                 "large graph-owned fixture should commit"
         );
+        helper.assertTrue(level.getBlockState(plantUpper).isAir(),
+                "placement should clear the upper half before removal");
+        helper.assertTrue(placementData.ledger().stack(plantUpper).orElseThrow().top().beforeState().isAir(),
+                "the removal job should have air recorded for the cleared vegetation");
         level.setBlock(
                 plantLower,
                 Blocks.AIR.defaultBlockState(),
@@ -1434,7 +1438,8 @@ public final class RoadBuilderPlacementGameTests implements FabricGameTest {
                 if (block.position().equals(plantUpper)) {
                     helper.assertTrue(
                             level.getBlockState(plantUpper).isAir(),
-                            "incremental removal should leave cleared vegetation as air"
+                            "incremental removal should leave cleared vegetation as air at "
+                                    + plantUpper.toShortString() + ", found " + level.getBlockState(plantUpper)
                     );
                 } else {
                     helper.assertTrue(

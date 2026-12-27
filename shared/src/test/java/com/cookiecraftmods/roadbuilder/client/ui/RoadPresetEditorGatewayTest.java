@@ -9,6 +9,8 @@ import com.cookiecraftmods.roadbuilder.networking.PresetSaveResultS2CPacket;
 import com.cookiecraftmods.roadbuilder.preset.RoadPresetCatalog;
 import com.cookiecraftmods.roadbuilder.preset.RoadPresetCatalogEntry;
 import com.cookiecraftmods.roadbuilder.preset.RoadPresetTemplates;
+import com.cookiecraftmods.roadbuilder.preset.RoadMaterialPalette;
+import com.cookiecraftmods.roadbuilder.preset.RoadSurfaceRole;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
@@ -66,6 +68,20 @@ class RoadPresetEditorGatewayTest {
     }
 
     @Test
+    void newPresetStartsWithPersonalMaterialsAndVariations() {
+        var gateway = new FakeGateway();
+        gateway.materials = gateway.materials.withBlockSet(RoadSurfaceRole.PAVEMENT, List.of(
+                MinecraftIds.id("minecraft", "stone"), MinecraftIds.id("minecraft", "andesite")))
+                .withBlock(RoadSurfaceRole.MARKING, MinecraftIds.id("minecraft", "yellow_concrete"));
+        var screen = RoadPresetEditorScreen.createNew(MinecraftIds.id("roadbuilder_world", "test"), gateway);
+        screen.saveDraft();
+        var preset = gateway.savePacket.candidate();
+        assertEquals(gateway.materials, preset.materialPalette());
+        assertEquals(gateway.materials.pavementBlocks(), preset.surfaceColumns().get(0).blocks());
+        assertEquals(Optional.of(gateway.materials.markingBlock()), preset.intersectionStyle().markingBlock());
+    }
+
+    @Test
     void createsABlankPresetWithAnUnusedIdInAPopulatedCatalog() {
         var existing = MinecraftIds.id("roadbuilder_world", "new_road");
         var gateway = new FakeGateway();
@@ -86,6 +102,13 @@ class RoadPresetEditorGatewayTest {
     }
 
     private static final class FakeGateway implements RoadPresetEditorGateway {
+        private RoadMaterialPalette materials = RoadPresetTemplates.blank().materialPalette();
+
+        @Override
+        public RoadMaterialPalette defaultRoadMaterials() {
+            return materials;
+        }
+
         private RoadPresetCatalog catalog = new RoadPresetCatalog(0, List.of());
         private UUID contentRequestId;
         private PresetContentS2CPacket contentResult;

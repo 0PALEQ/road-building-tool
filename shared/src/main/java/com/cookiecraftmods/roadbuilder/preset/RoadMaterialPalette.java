@@ -26,6 +26,8 @@ public record RoadMaterialPalette(
     private static final ResourceLocation DEFAULT_SIDEWALK = id("smooth_stone");
     private static final ResourceLocation DEFAULT_GRASS_MEDIAN = id("grass_block");
     private static final ResourceLocation DEFAULT_CONCRETE_MEDIAN = id("light_gray_concrete");
+    public static final RoadMaterialPalette DEFAULTS = defaults(id("gray_concrete"));
+    public static final int MAX_BLOCKS = 16;
 
     public static final Codec<RoadMaterialPalette> CODEC =
             RecordCodecBuilder.create(instance -> instance.group(
@@ -248,7 +250,7 @@ public record RoadMaterialPalette(
         for (ResourceLocation block : Objects.requireNonNull(supplied, name)) {
             unique.add(Objects.requireNonNull(block, name + " contains null"));
         }
-        if (unique.size() > 16) {
+        if (unique.size() > MAX_BLOCKS) {
             throw new IllegalArgumentException(
                     "a global road material set may contain at most 16 blocks"
             );
