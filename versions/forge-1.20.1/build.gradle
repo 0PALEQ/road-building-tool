@@ -1,0 +1,160 @@
+plugins {
+    id 'net.neoforged.moddev.legacyforge' version '2.0.150'
+}
+
+version = project.mod_version
+group = project.maven_group
+base.archivesName = "${project.archives_base_name}-${project.name}"
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+repositories {
+    mavenCentral()
+}
+
+def shared = rootProject.file('shared/src')
+def minecraft = rootProject.file('versions/fabric-1.20.1/src')
+def forge = file('src/main/java')
+
+sourceSets {
+    main {
+        java {
+            srcDirs new File(shared, 'main/java'), new File(shared, 'client/java'),
+                    new File(minecraft, 'main/java'), new File(minecraft, 'client/java')
+            // Forge's overlay events replace the vanilla Gui mixin.
+            exclude '**/GuiMixin.java'
+            exclude { entry ->
+                entry.file.toPath().startsWith(minecraft.toPath()) && new File(forge, entry.path).isFile()
+            }
+        }
+        resources {
+            srcDirs new File(shared, 'main/resources'), new File(shared, 'client/resources')
+            exclude 'fabric.mod.json', 'roadbuilder.mixins.json'
+        }
+    }
+    test {
+        java.srcDir new File(minecraft, 'test/java')
+        resources.srcDir new File(shared, 'test/resources')
+    }
+    gametest {
+        java.srcDir new File(minecraft, 'gametest/java')
+        resources.srcDir new File(shared, 'gametest/resources')
+        resources.exclude 'fabric.mod.json'
+        compileClasspath += main.output
+        runtimeClasspath += main.output
+    }
+}
+
+['test', 'gametest'].each { suite ->
+    def adapted = tasks.register("adapt${suite.capitalize()}Sources", Sync) {
+        from(new File(shared, "${suite}/java"))
+        exclude '**/MinecraftBootstrap.java'
+        into(layout.buildDirectory.dir("generated/sources/${suite}"))
+        filteringCharset = 'UTF-8'
+        inputs.file(project.buildFile)
+        filter { String line ->
+            line.replace('import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;', '')
+                    .replace('net.fabricmc.fabric.api.networking.v1.PacketByteBufs.create()', 'PacketByteBufs.create()')
+                    .replace('PacketByteBufs.create()', 'new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer())')
+                    .replace('import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;', 'import net.minecraftforge.gametest.*;')
+                    .replace('import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;', '')
+                    .replace('ServerChunkEvents.CHUNK_UNLOAD.register', 'ForgeTestChunks.onUnload')
+                    .replace('ServerChunkEvents.CHUNK_LOAD.register', 'ForgeTestChunks.onLoad')
+                    .replace(' implements FabricGameTest', '')
+                    .replace('FabricGameTest.EMPTY_STRUCTURE', '"empty"')
+                    .replace('"roadbuilder:crossing_bounds"', '"crossing_bounds"')
+                    .replaceAll(/public final class (RoadBuilder\w+GameTests) /, '@GameTestHolder("roadbuilder") @PrefixGameTestTemplate(false) public final class $1 ')
+        }
+    }
+    sourceSets[suite].java.srcDir(adapted)
+}
+
+tasks.named('processResources') {
+    inputs.property 'version', project.version
+    filteringCharset = 'UTF-8'
+    filesMatching('META-INF/mods.toml') { expand(version: project.version) }
+    filesMatching('roadbuilder.client.mixins.json') {
+        expand(java_version: project.java_version, extra_client_mixins: '', gui_mixin: '',
+                client_refmap: ' "refmap": "roadbuilder.refmap.json",')
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    systemProperty 'roadbuilder.sharedSources', shared.absolutePath
+    inputs.dir(new File(shared, 'client/java'))
+}
+
+def gameTestDir = layout.buildDirectory.dir('run/gameTest')
+def gameTestUniverse = layout.buildDirectory.dir('tmp/runGameTest/universe')
+def resetTests = tasks.register('resetGameTestUniverse', Delete) {
+    delete gameTestUniverse
+}
+def prepareTests = tasks.register('prepareTestStructures', Copy) {
+    from('src/gametest/server.properties')
+    from(new File(shared, 'gametest/structures')) { into 'gameteststructures' }
+    from('src/gametest/structures') { into 'gameteststructures' }
+    into gameTestDir
+}
+
+legacyForge {
+    version = "${project.minecraft_version}-${project.forge_version}"
+    addModdingDependenciesTo sourceSets.test
+    addModdingDependenciesTo sourceSets.gametest
+    mods {
+        roadbuilder { sourceSet sourceSets.main }
+        roadbuilderTests {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.gametest
+        }
+    }
+    runs {
+        client {
+            client()
+            loadedMods = [legacyForge.mods.roadbuilder]
+        }
+        server {
+            server()
+            loadedMods = [legacyForge.mods.roadbuilder]
+        }
+        clientSmoke {
+            client()
+            loadedMods = [legacyForge.mods.roadbuilderTests]
+            gameDirectory = layout.buildDirectory.dir('run/clientSmoke')
+            systemProperty 'roadbuilder.clientSmoke', 'true'
+            programArguments.addAll('--width', '1280', '--height', '720')
+        }
+        gameTest {
+            server()
+            loadedMods = [legacyForge.mods.roadbuilderTests]
+            gameDirectory = gameTestDir
+            systemProperty 'forge.gameTestServer', 'true'
+            systemProperty 'forge.enabledGameTestNamespaces', 'roadbuilder'
+            programArguments.addAll('--universe', gameTestUniverse.get().asFile.absolutePath)
+            taskBefore prepareTests
+            taskBefore resetTests
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn 'runGameTest'
+}
+
+dependencies {
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+    testImplementation platform("org.junit:junit-bom:5.11.4")
+    testImplementation "org.junit.jupiter:junit-jupiter"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+def refmap = mixin.add(sourceSets.main, 'roadbuilder.refmap.json')
+mixin.config 'roadbuilder.client.mixins.json'
+tasks.named('jar') {
+    from refmap
+    manifest.attributes 'MixinConfigs': 'roadbuilder.client.mixins.json'
+    from(rootProject.file('LICENSE.txt'))
+}

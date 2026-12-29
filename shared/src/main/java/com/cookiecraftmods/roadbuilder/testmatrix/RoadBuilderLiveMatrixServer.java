@@ -1,9 +1,7 @@
 package com.cookiecraftmods.roadbuilder.testmatrix;
 
 import com.cookiecraftmods.roadbuilder.RoadBuilder;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import com.cookiecraftmods.roadbuilder.platform.RoadPlatform;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -47,17 +45,16 @@ public final class RoadBuilderLiveMatrixServer {
             return;
         }
 
-        ServerLifecycleEvents.SERVER_STARTED.register(
+        RoadPlatform.onServerStarted(
                 RoadBuilderLiveMatrixServer::serverStarted
         );
-        ServerLifecycleEvents.SERVER_STOPPED.register(
+        RoadPlatform.onServerStopped(
                 server -> writeEvidence("server-stopped", "ok")
         );
-        ServerPlayConnectionEvents.JOIN.register(
-                (handler, sender, server) ->
-                        server.execute(() -> configurePlayer(handler.player))
+        RoadPlatform.onJoin(player ->
+                player.serverLevel().getServer().execute(() -> configurePlayer(player))
         );
-        ServerTickEvents.END_SERVER_TICK.register(
+        RoadPlatform.onEndServerTick(
                 RoadBuilderLiveMatrixServer::tick
         );
         registered = true;

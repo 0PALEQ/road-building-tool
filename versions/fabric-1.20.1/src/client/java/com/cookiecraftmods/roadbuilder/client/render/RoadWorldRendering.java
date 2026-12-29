@@ -5,7 +5,7 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
-import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+import net.minecraft.client.Camera;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -42,16 +42,14 @@ public final class RoadWorldRendering {
     }
 
     public static void afterEntities(Consumer<RoadWorldRenderFrame> render) {
-        WorldRenderEvents.AFTER_ENTITIES.register(context -> {
-            var matrices = context.matrixStack();
-            if (matrices != null) {
-                Matrix4f projection = new Matrix4f(context.projectionMatrix())
-                        .mul(RenderSystem.getModelViewMatrix()).mul(matrices.last().pose());
-                render.accept(new RoadWorldRenderFrame(
-                        matrices, context.consumers(), context.camera().getPosition(), projection
-                ));
-            }
-        });
+        RoadRenderEvents.afterEntities(render);
+    }
+
+    static void renderFrame(Consumer<RoadWorldRenderFrame> render, PoseStack matrices,
+                            Matrix4f projectionMatrix, MultiBufferSource consumers, Camera camera) {
+        Matrix4f projection = new Matrix4f(projectionMatrix)
+                .mul(RenderSystem.getModelViewMatrix()).mul(matrices.last().pose());
+        render.accept(new RoadWorldRenderFrame(matrices, consumers, camera.getPosition(), projection));
     }
 
     static VertexConsumer fill(MultiBufferSource consumers) {

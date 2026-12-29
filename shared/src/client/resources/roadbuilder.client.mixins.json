@@ -2,13 +2,12 @@
   "required": true,
   "minVersion": "0.8",
   "package": "com.cookiecraftmods.roadbuilder.mixin.client",
-  "compatibilityLevel": "JAVA_${java_version}",
+  "compatibilityLevel": "JAVA_${java_version}",${client_refmap}
   "client": [
     "AxiomHotbarMixin",
     "CameraMixin",
     "GameRendererAccessor",
-    "GameRendererMixin",
-    "GuiMixin",
+    "GameRendererMixin",${gui_mixin}
     "KeyboardHandlerMixin",
     "KeyboardInputMixin",
     "MinecraftMixin",

@@ -1,9 +1,9 @@
 package com.cookiecraftmods.roadbuilder.client.config;
 
+import com.cookiecraftmods.roadbuilder.platform.RoadPlatform;
 import com.cookiecraftmods.roadbuilder.RoadBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.resources.ResourceLocation;
 
 import java.nio.charset.StandardCharsets;
@@ -12,7 +12,7 @@ import java.nio.file.Path;
 import java.util.Optional;
 
 public final class RoadPresetSelectionPreferences {
-    private static final Path PATH = FabricLoader.getInstance().getConfigDir()
+    private static final Path PATH = RoadPlatform.configDirectory()
             .resolve("roadbuilder-road-selection.json");
 
     private RoadPresetSelectionPreferences() {

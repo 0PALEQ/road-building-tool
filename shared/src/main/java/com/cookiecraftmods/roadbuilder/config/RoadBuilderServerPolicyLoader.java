@@ -1,10 +1,10 @@
 package com.cookiecraftmods.roadbuilder.config;
 
+import com.cookiecraftmods.roadbuilder.platform.RoadPlatform;
 import com.cookiecraftmods.roadbuilder.RoadBuilder;
 import com.cookiecraftmods.roadbuilder.placement.ConstructionLimits;
 import com.cookiecraftmods.roadbuilder.preset.TrafficHandedness;
 import com.google.gson.JsonObject;
-import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -51,7 +51,7 @@ public final class RoadBuilderServerPolicyLoader {
     }
 
     private static Path configPath() {
-        return FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
+        return RoadPlatform.configDirectory().resolve(FILE_NAME);
     }
 
     static RoadBuilderServerPolicy readConfigured(Path path) throws IOException {

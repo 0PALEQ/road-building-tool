@@ -1,5 +1,6 @@
 package com.cookiecraftmods.roadbuilder.client;
 
+import com.cookiecraftmods.roadbuilder.client.render.RoadWorldRendering;
 import com.cookiecraftmods.roadbuilder.client.config.RoadBuilderClientPreferences;
 import com.cookiecraftmods.roadbuilder.client.config.RoadBuilderClientPreferencesLoader;
 import com.cookiecraftmods.roadbuilder.client.input.RoadBuilderKeyBindings;
@@ -12,13 +13,9 @@ import com.cookiecraftmods.roadbuilder.client.testmatrix.RoadBuilderLiveMatrixCl
 import com.cookiecraftmods.roadbuilder.client.tool.RoadBuilderTool;
 import com.cookiecraftmods.roadbuilder.client.ui.RoadBuilderSettingsScreen;
 import com.cookiecraftmods.roadbuilder.client.ui.RoadBuilderToolbarRenderer;
-import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
-import com.cookiecraftmods.roadbuilder.client.render.RoadWorldRendering;
 import net.minecraft.client.Minecraft;
 
-public final class RoadBuilderClient implements ClientModInitializer {
+public final class RoadBuilderClient {
     private static RoadBuilderClientPreferences preferences =
             RoadBuilderClientPreferencesLoader.load();
     private static final RoadBuilderModeController MODE_CONTROLLER =
@@ -29,13 +26,12 @@ public final class RoadBuilderClient implements ClientModInitializer {
     private static final RoadLaneDirectionRenderer LANE_DIRECTION_RENDERER =
             new RoadLaneDirectionRenderer(preferences.guidelineRange());
 
-    @Override
-    public void onInitializeClient() {
+    public static void initialize() {
         RoadBuilderClientNetworking.register();
         com.cookiecraftmods.roadbuilder.client.preset.ClientRoadPacks.register();
         RoadBuilderKeyBindings.register();
         RoadBuilderLiveMatrixClient.registerIfEnabled();
-        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+        RoadClientPlatform.onEndTick(client -> {
             RoadBuilderClientNetworking.tick(client);
             while (RoadBuilderKeyBindings.consumeToggleMode()) {
                 MODE_CONTROLLER.toggle(client);
@@ -44,7 +40,7 @@ public final class RoadBuilderClient implements ClientModInitializer {
             MODE_CONTROLLER.tick(client);
             RoadBuilderLiveMatrixClient.tickIfEnabled(client);
         });
-        HudRenderCallback.EVENT.register((graphics, tickDelta) -> {
+        RoadClientPlatform.onHudRender(graphics -> {
             if (MODE_CONTROLLER.isActive()) {
                 PREVIEW_MEASUREMENTS.renderOverlay(graphics);
                 TOOLBAR_RENDERER.render(

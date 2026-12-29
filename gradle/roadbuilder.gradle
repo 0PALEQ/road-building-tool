@@ -9,6 +9,8 @@ def modResourceProperties = [
         minecraft_version: project.minecraft_version,
         loader_version   : project.loader_version,
         java_version     : targetJavaVersion,
+        client_refmap    : '',
+        gui_mixin        : ' "GuiMixin",',
         extra_client_mixins: project.findProperty("extraClientMixins") ?: ""
 ]
 def roadBuilderArchiveName = "${project.archives_base_name}-${project.name}"
@@ -132,7 +134,7 @@ sourceSets {
             def sourceDirectory = new File(sharedSources, "${sources.name}/java")
             def adapterDirectory = file("src/${sources.name}/java")
             def adaptedSources = tasks.register("adapt${sources.name.capitalize()}Sources", Sync) {
-                from(sourceDirectory) {
+                from([sourceDirectory, new File(sharedSources, "fabric/${sources.name}/java")]) {
                     exclude { details -> new File(adapterDirectory, details.path).isFile() }
                     eachFile { details ->
                         def sourcePath = details.path
@@ -149,6 +151,7 @@ sourceSets {
             sources.java.srcDir(adaptedSources)
         } else {
             sources.java.srcDir(new File(sharedSources, "${sources.name}/java"))
+            sources.java.srcDir(new File(sharedSources, "fabric/${sources.name}/java"))
         }
         sources.resources.srcDir(new File(sharedSources, "${sources.name}/resources"))
     }

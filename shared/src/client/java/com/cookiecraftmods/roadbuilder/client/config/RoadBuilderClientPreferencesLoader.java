@@ -1,5 +1,6 @@
 package com.cookiecraftmods.roadbuilder.client.config;
 
+import com.cookiecraftmods.roadbuilder.platform.RoadPlatform;
 import com.cookiecraftmods.roadbuilder.RoadBuilder;
 import com.cookiecraftmods.roadbuilder.client.tool.RoadSnapPriority;
 import com.cookiecraftmods.roadbuilder.config.JsonConfigIO;
@@ -7,7 +8,6 @@ import com.cookiecraftmods.roadbuilder.network.RoadDecorationSpacing;
 import com.cookiecraftmods.roadbuilder.preset.RoadMaterialPalette;
 import com.google.gson.JsonObject;
 import com.mojang.serialization.JsonOps;
-import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -49,11 +49,11 @@ public final class RoadBuilderClientPreferencesLoader {
     }
 
     public static RoadBuilderClientPreferences load() {
-        return load(FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME));
+        return load(RoadPlatform.configDirectory().resolve(FILE_NAME));
     }
 
     public static void save(RoadBuilderClientPreferences preferences) throws IOException {
-        save(FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME), preferences);
+        save(RoadPlatform.configDirectory().resolve(FILE_NAME), preferences);
     }
 
     public static RoadBuilderClientPreferences load(Path path) {

@@ -1,5 +1,6 @@
 package com.cookiecraftmods.roadbuilder.client.networking;
 
+import com.cookiecraftmods.roadbuilder.client.RoadClientPlatform;
 import com.cookiecraftmods.roadbuilder.client.RoadBuilderClient;
 import com.cookiecraftmods.roadbuilder.networking.RoadMaterialIntentC2SPacket;
 import com.cookiecraftmods.roadbuilder.networking.RoadPacket;
@@ -40,7 +41,6 @@ import com.cookiecraftmods.roadbuilder.preset.RoadPresetCatalog;
 import com.cookiecraftmods.roadbuilder.preset.RoadPresetCatalogEntry;
 import com.cookiecraftmods.roadbuilder.client.config.RoadPresetSelectionPreferences;
 import net.minecraft.client.Minecraft;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
@@ -220,7 +220,7 @@ public final class RoadBuilderClientNetworking {
             throw new IllegalStateException("server policy result receiver is already registered");
         }
 
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> clearConnectionState());
+        RoadClientPlatform.onDisconnect(RoadBuilderClientNetworking::clearConnectionState);
         registered = true;
     }
 

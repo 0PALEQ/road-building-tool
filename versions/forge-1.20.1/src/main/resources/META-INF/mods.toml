@@ -1,0 +1,25 @@
+modLoader="javafml"
+loaderVersion="[47,48)"
+license="All-Rights-Reserved"
+
+[[mods]]
+modId="roadbuilder"
+version="${version}"
+displayName="Road Builder"
+logoFile="assets/roadbuilder/icon.png"
+authors="opaleq - CookieCraftMods"
+description="""A tool for building complex road networks by adding city builder-like road tools. Copyright © 2026 opaleq. All rights reserved."""
+
+[[dependencies.roadbuilder]]
+modId="forge"
+mandatory=true
+versionRange="[47,48)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.roadbuilder]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1]"
+ordering="NONE"
+side="BOTH"

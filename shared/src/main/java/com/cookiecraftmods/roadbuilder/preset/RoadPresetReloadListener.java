@@ -1,11 +1,11 @@
 package com.cookiecraftmods.roadbuilder.preset;
 
+import com.cookiecraftmods.roadbuilder.platform.RoadPlatform;
 import com.cookiecraftmods.roadbuilder.compat.MinecraftIds;
 
 import com.google.gson.JsonElement;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.JsonOps;
-import net.fabricmc.fabric.api.resource.IdentifiableResourceReloadListener;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManager;
@@ -21,7 +21,7 @@ import java.util.Objects;
 import java.util.Optional;
 
 public final class RoadPresetReloadListener extends RoadPresetJsonResources
-        implements IdentifiableResourceReloadListener {
+        implements RoadPlatform.PresetListener {
     public static final String DIRECTORY = "road_presets";
     public static final ResourceLocation RELOAD_ID =
             MinecraftIds.id("roadbuilder", "road_presets");
@@ -42,11 +42,6 @@ public final class RoadPresetReloadListener extends RoadPresetJsonResources
     ) {
         super(DIRECTORY);
         this.receiver = Objects.requireNonNull(receiver, "receiver");
-    }
-
-    @Override
-    public ResourceLocation getFabricId() {
-        return RELOAD_ID;
     }
 
     @Override

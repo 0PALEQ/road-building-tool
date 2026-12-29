@@ -1,6 +1,6 @@
 # Road Builder
 
-Road Builder is a Fabric mod for designing reusable road presets and building
+Road Builder is a mod for designing reusable road presets and building
 straight or curved roads from a city-builder-style interface. Roads remain
 editable graph objects and can be removed with conflict-aware terrain
 restoration.
@@ -28,12 +28,13 @@ builds cannot edit roads saved in format 3.
 
 ## Development setup
 
-Road Builder uses one Gradle build with separate Fabric projects and Java
+Road Builder uses one Gradle build with separate loader projects and Java
 toolchains.
 
 | Gradle project | Minecraft | Game and compile JDK | Status |
 | --- | --- | --- | --- |
 | `:fabric-1.20.1` | 1.20.1 | 17 | Existing target |
+| `:forge-1.20.1` | 1.20.1 | 17 | Ported |
 | `:fabric-1.21.1` | 1.21.1 | 21 | Ported |
 | `:fabric-1.21.11` | 1.21.11 | 21 | Ported |
 
@@ -44,6 +45,9 @@ each game's compilation, tests and runs.
 
 ```powershell
 .\gradlew.bat build
+.\gradlew.bat :forge-1.20.1:build
+.\gradlew.bat :forge-1.20.1:runClientSmoke
+.\gradlew.bat verifyLoaderSaveCompatibility
 .\gradlew.bat :fabric-1.21.11:build
 .\gradlew.bat :fabric-1.20.1:test
 .\gradlew.bat :fabric-1.20.1:runGameTest
@@ -56,7 +60,14 @@ On Linux or macOS, use `./gradlew` instead of `.\gradlew.bat`. The root
 `build` and `check` tasks verify all supported versions with JUnit and headless
 GameTests. Use `test` when you only need JUnit.
 
-Additional verification tasks include `verifyPlacementProcessRestart`,
+`verifyLoaderSaveCompatibility` writes road graphs, placement histories and
+unfinished construction jobs on each 1.20.1 loader and verifies them on the
+other in a fresh JVM. The optional Forge `runClientSmoke` task needs a graphical
+session. It creates a creative test world, places a road, checks the synchronized
+graph, activates builder mode and opens the preset editor. Screenshots are saved
+under `versions/forge-1.20.1/build/run/clientSmoke`.
+
+Additional Fabric verification tasks include `verifyPlacementProcessRestart`,
 `verifyMutationProcessKills`, `measureDenseCurvedSync`,
 `measureRoadBuilderServerBaseline`, and `runRoadBuilderLiveTwoClientMatrix`.
 Use the project prefix to run them for one version.
@@ -69,16 +80,21 @@ two Minecraft clients with a dedicated server.
 - `shared/src/main` contains the road model, planning, persistence and server
   logic together with common mod metadata.
 - `shared/src/client` contains common client code, translations and textures.
+- `shared/src/fabric` contains the Fabric event adapters and datagen entry point.
 - `shared/src/test` and `shared/src/gametest` contain the shared test suites.
 - `versions/fabric-*` contains the dependencies, Java version, and API adapters
   for each target. A version's `src` directory follows the same source-set
   layout as `shared/src`. Gradle compiles both together against that version of
   Minecraft and Fabric.
 - `gradle/roadbuilder.gradle` configures the shared build and verification tasks.
+- `versions/forge-1.20.1` uses ModDevGradle's legacy Forge plugin. It compiles
+  the shared code and the Minecraft-specific adapters from `fabric-1.20.1`
+  with Forge networking, rendering, resource and lifecycle hooks. Test presets
+  are loaded only in the GameTest and client smoke launches.
 
-Each version writes jars to `versions/fabric-*/build/libs`, reports to
-`versions/fabric-*/build/reports`, and develops in its own `run` directory.
-The jar filename includes the Fabric target.
+Each version writes jars to `versions/<target>/build/libs`, reports to
+`versions/<target>/build/reports`, and develops in its own `run` directory.
+The jar filename includes the loader and Minecraft version.
 
 All supported versions export one road-pack ZIP that works on Minecraft 1.20.1,
 1.21.1 and 1.21.11. Enable the ZIP in the client's Resource Packs menu for

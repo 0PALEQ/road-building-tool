@@ -10,3 +10,28 @@ tasks.named('check') {
 tasks.named('assemble') {
     dependsOn(subprojects.collect { it.path + ':assemble' })
 }
+
+// Each verifier runs in a fresh JVM with only the destination loader on its classpath.
+def compatibility = tasks.register('verifyLoaderSaveCompatibility') {
+    group = 'verification'
+    description = 'Exchange 1.20.1 road graphs, placement histories and pending jobs between Fabric and Forge.'
+}
+['fabric', 'forge'].each { writer ->
+    def reader = writer == 'forge' ? 'fabric' : 'forge'
+    def directory = layout.buildDirectory.dir("test-fixtures/${writer}-to-${reader}")
+    def previous = tasks.register("reset${writer.capitalize()}Exchange", Delete) {
+        delete directory
+    }
+    [prepare: writer, verify: reader].each { phase, loader ->
+        def target = project(":${loader}-1.20.1")
+        def prerequisite = previous
+        previous = tasks.register("${phase}${writer.capitalize()}To${reader.capitalize()}", JavaExec) {
+            dependsOn prerequisite, "${target.path}:testClasses"
+            classpath = target.sourceSets.test.runtimeClasspath
+            javaLauncher = target.javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(17) }
+            mainClass = 'com.cookiecraftmods.roadbuilder.persistence.RoadBuilderPlacementRestartFixture'
+            args phase, directory.get().asFile.absolutePath
+        }
+    }
+    compatibility.configure { dependsOn previous }
+}

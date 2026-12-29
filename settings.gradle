@@ -4,6 +4,9 @@ pluginManagement {
             if (requested.id.id == 'net.fabricmc.fabric-loom-remap') {
                 useModule("net.fabricmc:fabric-loom:${requested.version}")
             }
+            if (requested.id.id == 'net.neoforged.moddev.legacyforge') {
+                useModule("net.neoforged:moddev-gradle:${requested.version}")
+            }
         }
     }
     repositories {
@@ -17,7 +20,7 @@ pluginManagement {
 
 rootProject.name = "RoadBuilder"
 
-['fabric-1.20.1', 'fabric-1.21.1', 'fabric-1.21.11'].each { target ->
+['fabric-1.20.1', 'fabric-1.21.1', 'fabric-1.21.11', 'forge-1.20.1'].each { target ->
     include(target)
     project(":${target}").projectDir = file("versions/${target}")
 }

@@ -1,11 +1,9 @@
 package com.cookiecraftmods.roadbuilder.preset;
 
-import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
-import net.minecraft.server.packs.PackType;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import com.cookiecraftmods.roadbuilder.networking.RoadBuilderServerNetworking;
+import com.cookiecraftmods.roadbuilder.platform.RoadPlatform;
 import com.cookiecraftmods.roadbuilder.persistence.RoadPresetSavedData;
 import net.minecraft.server.MinecraftServer;
-import com.cookiecraftmods.roadbuilder.networking.RoadBuilderServerNetworking;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -21,18 +19,17 @@ public final class RoadPresetResources {
         return REPOSITORY;
     }
 
-        public static void registerReloadListener() {
+    public static void registerReloadListener() {
         if (!REGISTERED.compareAndSet(false, true)) {
             throw new IllegalStateException("road preset reload listener is already registered");
         }
-        ResourceManagerHelper.get(PackType.SERVER_DATA)
-                .registerReloadListener(new RoadPresetReloadListener(REPOSITORY));
-        ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+        RoadPlatform.registerReloadListener(new RoadPresetReloadListener(REPOSITORY));
+        RoadPlatform.onServerStarted(server -> {
             activeServer = server;
             RoadPresetSavedData.get(server.overworld())
                     .loadInto(REPOSITORY);
         });
-        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+        RoadPlatform.onServerStopping(server -> {
             activeServer = null;
             REPOSITORY.replaceServerAuthored(java.util.Map.of());
         });

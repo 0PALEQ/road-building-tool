@@ -25,8 +25,7 @@ import com.cookiecraftmods.roadbuilder.placement.RoadPathPlanningService;
 import com.cookiecraftmods.roadbuilder.preset.RoadPresetResources;
 import com.cookiecraftmods.roadbuilder.preset.RoadPresetLookup;
 import com.cookiecraftmods.roadbuilder.preset.RoadPresetReloadListener;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import com.cookiecraftmods.roadbuilder.platform.RoadPlatform;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.MinecraftServer;
@@ -276,16 +275,16 @@ public final class RoadBuilderServerNetworking {
             );
         }
 
-        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
-            RoadGraphSynchronizer.sendCurrentSnapshot(handler.player);
-            sendCurrentJobProgress(handler.player);
-            RoadPresetNetworking.sendCatalog(handler.player);
+        RoadPlatform.onJoin(player -> {
+            RoadGraphSynchronizer.sendCurrentSnapshot(player);
+            sendCurrentJobProgress(player);
+            RoadPresetNetworking.sendCatalog(player);
         });
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
-            PENDING_CLEARANCE.remove(handler.player.getUUID());
-            REQUEST_SESSIONS.disconnect(handler.player.getUUID());
+        RoadPlatform.onDisconnect(player -> {
+            PENDING_CLEARANCE.remove(player.getUUID());
+            REQUEST_SESSIONS.disconnect(player.getUUID());
         });
-        ServerTickEvents.END_SERVER_TICK.register(server -> {
+        RoadPlatform.onEndServerTick(server -> {
             int now = server.getTickCount();
             if (now % 20 != 0) return;
             PENDING_CLEARANCE.entrySet().removeIf(entry -> {
@@ -296,7 +295,7 @@ public final class RoadBuilderServerNetworking {
                 return true;
             });
         });
-        ServerTickEvents.END_WORLD_TICK.register(
+        RoadPlatform.onEndWorldTick(
                 RoadBuilderServerNetworking::tickConstructionJobs
         );
     }

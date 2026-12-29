@@ -16,10 +16,10 @@
       "com.cookiecraftmods.roadbuilder.client.RoadBuilderDataGenerator"
     ],
     "client": [
-      "com.cookiecraftmods.roadbuilder.client.RoadBuilderClient"
+      "com.cookiecraftmods.roadbuilder.client.RoadBuilderClient::initialize"
     ],
     "main": [
-      "com.cookiecraftmods.roadbuilder.RoadBuilder"
+      "com.cookiecraftmods.roadbuilder.RoadBuilder::initialize"
     ]
   },
   "mixins": [

@@ -1,7 +1,7 @@
 package com.cookiecraftmods.roadbuilder.client.input;
 
+import com.cookiecraftmods.roadbuilder.client.RoadClientPlatform;
 import com.mojang.blaze3d.platform.InputConstants;
-import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.minecraft.client.KeyMapping;
 import org.lwjgl.glfw.GLFW;
 
@@ -16,12 +16,15 @@ public final class RoadBuilderKeyBindings {
             throw new IllegalStateException("Road Builder key bindings are already registered");
         }
 
-        toggleMode = KeyBindingHelper.registerKeyBinding(new KeyMapping(
-                "key.roadbuilder.toggle_mode",
-                InputConstants.Type.KEYSYM,
-                GLFW.GLFW_KEY_B,
-                "key.categories.roadbuilder"
-        ));
+        RoadClientPlatform.onRegisterKeys(register -> {
+            toggleMode = new KeyMapping(
+                    "key.roadbuilder.toggle_mode",
+                    InputConstants.Type.KEYSYM,
+                    GLFW.GLFW_KEY_B,
+                    "key.categories.roadbuilder"
+            );
+            register.accept(toggleMode);
+        });
     }
 
     public static boolean consumeToggleMode() {
