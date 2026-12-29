@@ -700,7 +700,7 @@ public final class RoadPresetEditorScreen extends RoadBuilderScreen {
                 RoadPresetCatalogEntry entry = entries.get(index);
                 RoadTextButton button = new RoadTextButton(
                         new UiRectangle(viewport.x(), viewport.y() + index * 38, viewport.width(), 34),
-                        Component.literal(entry.display().fallbackName()),
+                        presetName(entry.display(), entry.editable()),
                         Component.translatable(KEY + "width_lanes", entry.surfaceWidth(), entry.laneCount()),
                         entry.id().equals(editingId) ? RoadTextButton.Style.SELECTED
                                 : RoadTextButton.Style.NORMAL, () -> selectPreset(entry.id()));
@@ -922,7 +922,8 @@ public final class RoadPresetEditorScreen extends RoadBuilderScreen {
         editingId = id;
         draft = new RoadPresetEditorDraft(RoadPresetTemplates.blank()
                 .withForcedMaterials(gateway.defaultRoadMaterials()));
-        source = draft.build(1);
+        source = draft.build(1, Component.translatableWithFallback(
+                KEY + "new_road", draft.display().fallbackName()).getString(), draft.display().category());
         expectedRevision = 0;
         editable = true;
         dirty = true;
@@ -1002,7 +1003,7 @@ public final class RoadPresetEditorScreen extends RoadBuilderScreen {
         draft = new RoadPresetEditorDraft(source);
         speedValue = null;
         invalidSpeed = false;
-        replaceNameValue(source.display().fallbackName());
+        replaceNameValue(presetName(source.display(), editable).getString());
         category = source.display().category();
         clearComponentSelection();
         dirty = expectedRevision == 0;
@@ -1122,7 +1123,7 @@ public final class RoadPresetEditorScreen extends RoadBuilderScreen {
         replaceNameValue(gateway.catalog().entries()
                 .stream()
                 .filter(entry -> entry.id().equals(id))
-                .map(entry -> entry.display().fallbackName())
+                .map(entry -> presetName(entry.display(), entry.editable()).getString())
                 .findFirst()
                 .orElse(""));
         category = "medium";
@@ -1274,7 +1275,7 @@ public final class RoadPresetEditorScreen extends RoadBuilderScreen {
                 .findFirst()
                 .map(RoadPresetCatalogEntry::editable)
                 .orElse(false);
-        replaceNameValue(preset.display().fallbackName());
+        replaceNameValue(presetName(preset.display(), editable).getString());
         category = preset.display().category();
         dirty = false;
         clearComponentSelection();
@@ -1725,6 +1726,8 @@ public final class RoadPresetEditorScreen extends RoadBuilderScreen {
         return gateway.catalog().entries().stream()
                 .filter(entry -> filter.isEmpty()
                         || (entry.display().fallbackName() + " "
+                                + presetName(entry.display(), entry.editable()).getString() + " "
+                                + categoryLabel(entry.display().category()).getString() + " "
                                 + entry.display().category() + " "
                                 + entry.id())
                                 .toLowerCase(Locale.ROOT)

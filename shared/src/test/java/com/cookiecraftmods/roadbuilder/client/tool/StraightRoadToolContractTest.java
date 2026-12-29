@@ -2,6 +2,7 @@ package com.cookiecraftmods.roadbuilder.client.tool;
 
 import com.cookiecraftmods.roadbuilder.networking.PlacementResultCode;
 import com.cookiecraftmods.roadbuilder.networking.RemovalResultCode;
+import com.cookiecraftmods.roadbuilder.placement.BlockPlanFailureCode;
 import com.cookiecraftmods.roadbuilder.test.MinecraftBootstrap;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -15,7 +16,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.regex.MatchResult;
+import java.util.regex.Pattern;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -41,8 +45,31 @@ class StraightRoadToolContractTest {
         for (PlacementResultCode code : PlacementResultCode.values()) {
             assertTranslation(language, "result.roadbuilder.placement.", code.name());
         }
+        for (BlockPlanFailureCode code : BlockPlanFailureCode.values()) {
+            if (code != BlockPlanFailureCode.EXCAVATION_OBSTRUCTED) {
+                assertTranslation(language, "result.roadbuilder.placement.", code.name());
+            }
+        }
         for (RemovalResultCode code : RemovalResultCode.values()) {
             assertTranslation(language, "result.roadbuilder.removal.", code.name());
+        }
+    }
+
+    @Test
+    void polishTranslationsMatchEnglishKeysAndPlaceholders() throws IOException {
+        JsonObject english = resourceJson("assets/roadbuilder/lang/en_us.json");
+        JsonObject polish = resourceJson("assets/roadbuilder/lang/pl_pl.json");
+        assertEquals(english.keySet(), polish.keySet());
+        Pattern placeholder = Pattern.compile("%(?:[0-9]+\\$)?[a-zA-Z%]");
+        for (String key : english.keySet()) {
+            String original = english.get(key).getAsString();
+            String translated = polish.get(key).getAsString();
+            assertFalse(translated.isBlank(), key);
+            assertEquals(
+                    placeholder.matcher(original).results().map(MatchResult::group).toList(),
+                    placeholder.matcher(translated).results().map(MatchResult::group).toList(),
+                    key
+            );
         }
     }
 

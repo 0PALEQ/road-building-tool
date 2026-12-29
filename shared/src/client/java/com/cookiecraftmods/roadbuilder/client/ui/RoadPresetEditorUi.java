@@ -1,6 +1,8 @@
 package com.cookiecraftmods.roadbuilder.client.ui;
 
 import com.cookiecraftmods.roadbuilder.preset.LaneTravelDirection;
+import com.cookiecraftmods.roadbuilder.preset.RoadCategory;
+import com.cookiecraftmods.roadbuilder.preset.RoadPresetDisplay;
 import net.minecraft.network.chat.Component;
 
 import java.util.ArrayList;
@@ -35,6 +37,17 @@ final class RoadPresetEditorUi {
             cursor += columnWidth + gap;
         }
         return result;
+    }
+
+    static Component presetName(RoadPresetDisplay display, boolean editable) {
+        return editable || display.translationKey().isBlank()
+                ? Component.literal(display.fallbackName())
+                : Component.translatableWithFallback(display.translationKey(), display.fallbackName());
+    }
+
+    static Component categoryLabel(String category) {
+        RoadCategory value = RoadCategory.fromDisplayCategory(category);
+        return Component.translatable("toolbar.roadbuilder.category." + value.serializedName());
     }
 
     static Component componentLabel(RoadPresetEditorComponent component) {

@@ -1,5 +1,6 @@
 package com.cookiecraftmods.roadbuilder.client.ui;
 
+import com.cookiecraftmods.roadbuilder.RoadBuilder;
 import com.cookiecraftmods.roadbuilder.client.networking.RoadBuilderClientNetworking;
 import com.cookiecraftmods.roadbuilder.preset.RoadPreset;
 import com.cookiecraftmods.roadbuilder.preset.RoadPresetCatalogEntry;
@@ -61,7 +62,7 @@ public final class RoadPackScreen extends RoadBuilderScreen {
                 Component.translatable(KEY + "name")
         );
         nameBox.setMaxLength(64);
-        nameBox.setValue("My Road Pack");
+        nameBox.setValue(Component.translatable(KEY + "default_name").getString());
         nameBox.setHint(Component.translatable(KEY + "name_hint").withStyle(style -> style.withColor(0xE0E0E0)));
         nameBox.setResponder(ignored -> refreshExportButton());
         addRenderableWidget(nameBox);
@@ -153,10 +154,8 @@ public final class RoadPackScreen extends RoadBuilderScreen {
             error = false;
             Util.getPlatform().openFile(destination.getParent().toFile());
         } catch (IOException | IllegalArgumentException exception) {
-            status = Component.literal(Objects.requireNonNullElse(
-                    exception.getMessage(),
-                    "Road pack export failed"
-            ));
+            RoadBuilder.LOGGER.warn("Road pack export failed", exception);
+            status = Component.translatable(KEY + "export_failed");
             error = true;
         }
     }
@@ -262,11 +261,11 @@ public final class RoadPackScreen extends RoadBuilderScreen {
                         HIGHLIGHT);
             }
             int textX = left + 22;
-            graphics.drawString(font, entry.display().fallbackName(),
+            graphics.drawString(font, RoadPresetEditorUi.presetName(entry.display(), entry.editable()),
                     textX, top + 4, TEXT_PRIMARY, false);
             graphics.drawString(
                     font,
-                    entry.display().category() + " · " + entry.id(),
+                    RoadPresetEditorUi.categoryLabel(entry.display().category()).getString() + " · " + entry.id(),
                     textX,
                     top + 16,
                     TEXT_SECONDARY,
@@ -286,10 +285,9 @@ public final class RoadPackScreen extends RoadBuilderScreen {
         @Override
         public Component getNarration() {
             return CommonComponents.joinForNarration(
-                    Component.literal(selected.contains(entry.id())
-                            ? "Selected"
-                            : "Not selected"),
-                    Component.literal(entry.display().fallbackName())
+                    Component.translatable(KEY + (selected.contains(entry.id())
+                            ? "selected" : "not_selected")),
+                    RoadPresetEditorUi.presetName(entry.display(), entry.editable())
             );
         }
     }

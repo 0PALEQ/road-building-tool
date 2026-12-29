@@ -427,14 +427,13 @@ public final class RoadBuilderToolbarRenderer {
                             ? BORDER_HIGH_CONTRAST
                             : BORDER_PANEL_HIGHLIGHT
             );
-            String label = Component.translatable(
-                    "toolbar.roadbuilder.category."
-                            + category.serializedName()
-            ).getString();
-            label = client.font.plainSubstrByWidth(
-                    label,
-                    Math.max(1, tab.width() - 2)
-            );
+            String key = "toolbar.roadbuilder.category." + category.serializedName();
+            int available = Math.max(1, tab.width() - 2);
+            String label = Component.translatable(key).getString();
+            if (client.font.width(label) > available) {
+                String compact = Component.translatableWithFallback(key + ".compact", label).getString();
+                label = client.font.plainSubstrByWidth(compact, available);
+            }
             graphics.drawCenteredString(
                     client.font,
                     label,
@@ -1270,12 +1269,11 @@ public final class RoadBuilderToolbarRenderer {
                     if (preset == null) {
                         break;
                     }
-                    tooltip = Component.literal(
-                            preset.display().fallbackName()
-                                    + " \u00b7 " + preset.surfaceWidth()
-                                    + "m \u00b7 " + preset.laneCount()
-                                    + " lanes \u00b7 "
-                                    + preset.display().category()
+                    tooltip = Component.translatable(
+                            "tooltip.roadbuilder.preset",
+                            RoadPresetEditorUi.presetName(preset.display(), preset.editable()),
+                            preset.surfaceWidth(), preset.laneCount(),
+                            RoadPresetEditorUi.categoryLabel(preset.display().category())
                     );
                     break;
                 }
