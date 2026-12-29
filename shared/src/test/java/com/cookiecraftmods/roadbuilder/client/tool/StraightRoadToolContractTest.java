@@ -8,6 +8,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -55,15 +57,18 @@ class StraightRoadToolContractTest {
         }
     }
 
-    @Test
-    void polishTranslationsMatchEnglishKeysAndPlaceholders() throws IOException {
+    @ParameterizedTest(name = "{0} matches English keys and placeholders")
+    @ValueSource(strings = {
+            "pl_pl", "de_de", "es_es", "pt_br", "fr_fr", "ru_ru", "zh_cn", "uk_ua", "ja_jp"
+    })
+    void translationsMatchEnglishKeysAndPlaceholders(String locale) throws IOException {
         JsonObject english = resourceJson("assets/roadbuilder/lang/en_us.json");
-        JsonObject polish = resourceJson("assets/roadbuilder/lang/pl_pl.json");
-        assertEquals(english.keySet(), polish.keySet());
+        JsonObject localized = resourceJson("assets/roadbuilder/lang/" + locale + ".json");
+        assertEquals(english.keySet(), localized.keySet());
         Pattern placeholder = Pattern.compile("%(?:[0-9]+\\$)?[a-zA-Z%]");
         for (String key : english.keySet()) {
             String original = english.get(key).getAsString();
-            String translated = polish.get(key).getAsString();
+            String translated = localized.get(key).getAsString();
             assertFalse(translated.isBlank(), key);
             assertEquals(
                     placeholder.matcher(original).results().map(MatchResult::group).toList(),
